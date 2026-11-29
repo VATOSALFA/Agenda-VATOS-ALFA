@@ -697,8 +697,48 @@ export function ReservationDetailModal({
       const salesSnapshot = await getDocs(salesQuery);
 
       if (!salesSnapshot.empty) {
-        saleId = salesSnapshot.docs[0].id;
-        saleData = salesSnapshot.docs[0].data() as Sale;
+        const candidates = salesSnapshot.docs
+          .map((d) => ({ id: d.id, data: d.data() as Sale & Record<string, any> }))
+          .filter(({ data }) => {
+            const st = String(data.estado_venta || data.status || '').toLowerCase();
+            return st !== 'cancelada' && st !== 'cancelled' && data.pago_estado !== 'Anulado' && data.pago_estado !== 'Cancelado';
+          });
+
+        const getSaleScore = (entry: { id: string; data: Sale & Record<string, any> }) => {
+          const d = entry.data;
+          const isDepositDoc = d.tipo_venta === 'anticipo' || entry.id.startsWith('deposit_') || d.pago_estado === 'deposit_paid';
+          const isAbsorbed = Boolean(d.absorbed_in_sale_id);
+          const isFinalPaid = d.pago_estado === 'Pagado' && !isDepositDoc && !isAbsorbed;
+          let score = 0;
+          if (isFinalPaid) score += 1000;
+          if (!isAbsorbed) score += 500;
+          if (!isDepositDoc) score += 200;
+          if (d.pago_estado === 'Pagado') score += 100;
+          return score;
+        };
+
+        const getSaleTs = (d: any): number => {
+          const raw = d.fecha_pago || d.fecha_hora_venta || d.creado_en;
+          if (raw?.seconds) return raw.seconds * 1000;
+          if (raw?.toMillis) return raw.toMillis();
+          if (typeof raw === 'string') {
+            const parsed = Date.parse(raw);
+            return isNaN(parsed) ? 0 : parsed;
+          }
+          return 0;
+        };
+
+        const sorted = (candidates.length > 0 ? candidates : salesSnapshot.docs.map((d) => ({ id: d.id, data: d.data() as Sale & Record<string, any> })))
+          .sort((a, b) => {
+            const scoreDiff = getSaleScore(b) - getSaleScore(a);
+            if (scoreDiff !== 0) return scoreDiff;
+            const tsDiff = getSaleTs(b.data) - getSaleTs(a.data);
+            if (tsDiff !== 0) return tsDiff;
+            return (Number(b.data.total) || 0) - (Number(a.data.total) || 0);
+          });
+
+        saleId = sorted[0].id;
+        saleData = sorted[0].data as Sale;
       }
 
       if (saleData && saleId) {
@@ -1593,7 +1633,7 @@ export function ReservationDetailModal({
                         <span className="font-semibold text-foreground font-sans">Total Cita: ${Number(totalAmount).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</span>
                         {reservation.pago_estado === 'Pagado' ? (
                           <span className="block text-[11px] text-muted-foreground font-sans">
-                            Liquidada al 100%: <strong className="text-blue-400">${Number(depositAmount > 0 ? depositAmount : totalAmount).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</strong>
+                            Liquidada al 100%: <strong className="text-blue-400">${Math.max(Number(totalAmount || 0), Number((reservation as any).monto_pagado_real || 0)).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</strong>
                           </span>
                         ) : depositAmount > 0 ? (
                           <span className="block text-[11px] text-muted-foreground font-sans">

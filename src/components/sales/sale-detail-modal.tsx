@@ -71,7 +71,7 @@ export function SaleDetailModal({ isOpen, onOpenChange, sale }: SaleDetailModalP
             professionals.forEach(p => map.set(p.id, p.name));
         }
         if (users) {
-            users.forEach(u => map.set(u.id, u.name));
+            users.forEach(u => map.set(u.id, u.name || (u as any).displayName || u.email || 'Recepción'));
         }
         return map;
     }, [professionals, users]);

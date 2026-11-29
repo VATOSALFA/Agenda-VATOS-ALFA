@@ -554,7 +554,7 @@ exports.mercadoPagoWebhook = onRequest(
         return;
       }
 
-      // Replay protection: ensure each Mercado Pago payment ID is only bound to one external_reference
+      // Replay protection: prepare doc ref; write ATOMICALLY INSIDE runTransaction (never before!)
       const mpPaymentIdStr = String(paymentInfo.id || dataId);
       const processedRef = admin.firestore().collection('mp_processed_payments').doc(mpPaymentIdStr);
       const existingPaymentSnap = await processedRef.get();
@@ -565,26 +565,55 @@ exports.mercadoPagoWebhook = onRequest(
           response.status(403).send("Replay detected");
           return;
         }
-        console.log(`[vFinal] Payment ${mpPaymentIdStr} already processed for ${external_reference}. Returning OK.`);
-        response.status(200).send("OK (Already processed)");
-        return;
+        // Self-healing: only skip if the reservation/sale/topup actually persisted
+        const [chkRes, chkSale, chkRec] = await Promise.all([
+          admin.firestore().collection('reservas').doc(external_reference).get(),
+          admin.firestore().collection('ventas').doc(external_reference).get(),
+          String(external_reference || '').startsWith('topup_')
+            ? admin.firestore().collection('recargas_monedero').doc(external_reference).get()
+            : Promise.resolve({ exists: false, data: () => ({}) }),
+        ]);
+        const persisted = chkRes.exists || chkSale.exists || (chkRec.exists && chkRec.data()?.acreditado === true);
+        if (persisted) {
+          console.log(`[vFinal] Payment ${mpPaymentIdStr} already processed for ${external_reference}. Returning OK.`);
+          response.status(200).send("OK (Already processed)");
+          return;
+        }
+        console.warn(`[vFinal] Self-healing orphaned mp_processed_payments/${mpPaymentIdStr} for ${external_reference}`);
       }
-      await processedRef.set({
-        payment_id: mpPaymentIdStr,
-        external_reference,
-        amount: paymentInfo.transaction_amount || 0,
-        processed_at: admin.firestore.FieldValue.serverTimestamp(),
-      });
+
+      // Pre-load fallback booking data from mp_checkout_drafts outside transaction if metadata is missing
+      const bodyMetadataPre = body?.action === 'payment.created' ? body?.data?.metadata : null;
+      const effectiveMetadataPre = bodyMetadataPre || paymentInfo.metadata || {};
+      let preloadedBookingJson = effectiveMetadataPre.booking_json || effectiveMetadataPre.booking_JSON || effectiveMetadataPre.bookingJson || null;
+      if (!preloadedBookingJson && external_reference && !String(external_reference).startsWith('topup_')) {
+        try {
+          const draftPre = await admin.firestore().collection('mp_checkout_drafts').doc(external_reference).get();
+          if (draftPre.exists && Array.isArray(draftPre.data()?.bookingData) && draftPre.data().bookingData.length > 0) {
+            preloadedBookingJson = JSON.stringify(draftPre.data().bookingData);
+          }
+        } catch (_) {}
+      }
 
       const { status, transaction_amount } = paymentInfo;
       console.log(`[vFinal] API Check: Status=${status}, Ref=${external_reference}`);
 
       // Logic updated to support Online Wallet Top-Ups, Sales (Ventas), and direct Reservations
       const transactionResult = await admin.firestore().runTransaction(async (t) => {
+        const txProcessedSnap = await t.get(processedRef);
         const readClientWalletNum = (cObj) => {
           if (!cObj) return 0;
           const v = Number(cObj.saldo_monedero ?? cObj.saldoMonedero ?? cObj.saldo_pase_alfa ?? 0);
           return Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0;
+        };
+
+        const markProcessedInTx = () => {
+          t.set(processedRef, {
+            payment_id: mpPaymentIdStr,
+            external_reference,
+            amount: paymentInfo.transaction_amount || 0,
+            processed_at: admin.firestore.FieldValue.serverTimestamp(),
+          });
         };
 
         const isOnlineTopup = Boolean(
@@ -755,6 +784,7 @@ exports.mercadoPagoWebhook = onRequest(
             }
           }, { merge: true });
 
+          markProcessedInTx();
           console.log(`[vFinal] Online Wallet Topup ${external_reference} accredited ($${paidAmt}, +${bonusCoins} coins).`);
           return;
         }
@@ -1109,6 +1139,7 @@ exports.mercadoPagoWebhook = onRequest(
               });
             }
           }
+          markProcessedInTx();
           console.log(`[vFinal] Custom: Venta ${external_reference} updated (recovered=${isRecoveredFromCancel}, saleAmt=${montoVentaSinPropina}, tip=${propina}).`);
           return;
         }
@@ -1192,7 +1223,7 @@ exports.mercadoPagoWebhook = onRequest(
             console.log(`[vFinal] Created 'ventas' doc (Case 2) for Reservation ${external_reference}`);
           }
 
-
+          markProcessedInTx();
           console.log(`[vFinal] Custom: Direct Reservation ${external_reference} CONFIRMED.`);
           return { sendEmail: true, reservationId: external_reference, clientId: reservaData.cliente_id, localId: reservaData.local_id };
         }
@@ -1208,8 +1239,8 @@ exports.mercadoPagoWebhook = onRequest(
         // Log keys to debug snakification or missing data
         console.log(`[vFinal] Metadata Keys Available: ${Object.keys(effectiveMetadata).join(', ')}`);
 
-        // Robust Access: Try snake_case (standard) and camelCase fallback
-        const bookingJson = effectiveMetadata.booking_json || effectiveMetadata.booking_JSON || effectiveMetadata.bookingJson;
+        // Robust Access: Try snake_case (standard), camelCase fallback, and mp_checkout_drafts preload
+        const bookingJson = effectiveMetadata.booking_json || effectiveMetadata.booking_JSON || effectiveMetadata.bookingJson || preloadedBookingJson;
 
         if (bookingJson) {
           let bookings = [];
@@ -1221,6 +1252,9 @@ exports.mercadoPagoWebhook = onRequest(
           }
 
           if (Array.isArray(bookings) && bookings.length > 0) {
+            if (txProcessedSnap.exists && reservaDoc.exists) {
+              return;
+            }
             console.log(`[vFinal] Found ${bookings.length} bookings to create from metadata.`);
 
 
@@ -1474,6 +1508,7 @@ exports.mercadoPagoWebhook = onRequest(
             };
 
             t.set(saleRef, finalSale);
+            markProcessedInTx();
             console.log(`[vFinal] Created Aggregate Sale (Venta) ${external_reference} for financials.`);
             return { sendEmail: true, reservationId: primaryReservationId || external_reference, clientId: clientIdForSale, localId: localIdForSale };
           }

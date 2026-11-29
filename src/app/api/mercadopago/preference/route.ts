@@ -247,6 +247,58 @@ export async function POST(req: NextRequest) {
         }
 
         if (bookingList.length > 0 && !existingResData) {
+            // ANTI-DUPLICATE PROTECTION: Verificar si el mismo cliente (teléfono o correo) ya tiene una cita
+            // confirmada/pagada ese mismo día para evitar cobros dobles si volvió a intentar pagar
+            if (!body?.allowDuplicateSameDay) {
+                try {
+                    const targetDate = String(bookingList[0]?.date || bookingList[0]?.fecha || '').trim();
+                    const rawPhone = String(payer?.phone || bookingList[0]?.client?.phone || '').replace(/\D/g, '').slice(-10);
+                    const rawEmail = String(payer?.email || bookingList[0]?.client?.email || '').trim().toLowerCase();
+
+                    if (targetDate && (rawPhone.length === 10 || rawEmail.includes('@'))) {
+                        const sameDaySnap = await db.collection('reservas').where('fecha', '==', targetDate).get();
+                        const duplicateDoc = sameDaySnap.docs.find((d) => {
+                            const r = d.data() || {};
+                            if (r.estado === 'Cancelado' || r.estado === 'Cancelada' || r.estado === 'No asiste' || r.estado === 'No_asiste') return false;
+                            const isPaidOrConfirmed =
+                                r.pago_estado === 'deposit_paid' ||
+                                r.pago_estado === 'Pagado' ||
+                                r.pago_estado === 'anticipo_pagado' ||
+                                Number(r.anticipo_pagado || r.anticipoPagado || 0) > 0;
+                            if (!isPaidOrConfirmed) return false;
+
+                            const rPhone = String(r.cliente_telefono || r.client?.phone || r.customer?.telefono || '').replace(/\D/g, '').slice(-10);
+                            const rEmail = String(r.cliente_email || r.client?.email || r.customer?.correo || '').trim().toLowerCase();
+                            return (rawPhone.length === 10 && rPhone === rawPhone) || (rawEmail.includes('@') && rEmail === rawEmail);
+                        });
+
+                        if (duplicateDoc) {
+                            const dup = duplicateDoc.data() || {};
+                            const dupBarber = dup.barbero_nombre || 'tu barbero';
+                            const dupHora = dup.hora_inicio || dup.time || '';
+                            const dupServ = dup.servicio || 'tu servicio';
+                            return NextResponse.json(
+                                {
+                                    error: `Ya tienes una cita confirmada con anticipo pagado para el ${targetDate}${dupHora ? ` a las ${dupHora}` : ''} (${dupServ} con ${dupBarber}). No es necesario volver a pagar.`,
+                                    duplicateConfirmed: true,
+                                    existingReservation: {
+                                        id: duplicateDoc.id,
+                                        fecha: targetDate,
+                                        hora_inicio: dupHora,
+                                        servicio: dupServ,
+                                        barbero_nombre: dupBarber,
+                                        anticipo_pagado: Number(dup.anticipo_pagado || dup.monto_pagado || 0),
+                                    },
+                                },
+                                { status: 409 }
+                            );
+                        }
+                    }
+                } catch (dupErr) {
+                    console.warn('[MP] Same-day duplicate check failed (continuing):', dupErr);
+                }
+            }
+
             bookingList[0].id = reservationId;
             try {
                 await db.collection('mp_checkout_drafts').doc(reservationId).set({

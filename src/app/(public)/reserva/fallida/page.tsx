@@ -1,12 +1,44 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { XCircle, AlertCircle, RotateCcw } from 'lucide-react';
+import { CustomLoader } from '@/components/ui/custom-loader';
 
-export default function ReservaFallidaPage() {
+function ReservaFallidaContent() {
     const router = useRouter();
+    const searchParams = useSearchParams();
+    const reservationId = searchParams.get('external_reference') || searchParams.get('reservationId') || searchParams.get('reservation_id');
+    const [checking, setChecking] = useState(Boolean(reservationId));
+
+    // Verificar primero con Mercado Pago si el cobro SÍ pasó antes de sugerir "Intentar de Nuevo" (evita cobros dobles)
+    useEffect(() => {
+        if (!reservationId) return;
+        let cancelled = false;
+        fetch(`/api/mercado-pago-webhook?reservationId=${encodeURIComponent(reservationId)}`, { cache: 'no-store' })
+            .then((r) => r.json())
+            .then((data) => {
+                if (!cancelled && data?.verified) {
+                    router.replace(`/reserva/confirmada?external_reference=${encodeURIComponent(reservationId)}`);
+                    return;
+                }
+                if (!cancelled) setChecking(false);
+            })
+            .catch(() => {
+                if (!cancelled) setChecking(false);
+            });
+        return () => { cancelled = true; };
+    }, [reservationId, router]);
+
+    if (checking) {
+        return (
+            <div className="min-h-screen bg-slate-950 flex items-center justify-center">
+                <CustomLoader />
+            </div>
+        );
+    }
 
     return (
         <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 relative overflow-hidden">
@@ -66,5 +98,13 @@ export default function ReservaFallidaPage() {
                 </CardContent>
             </Card>
         </div>
+    );
+}
+
+export default function ReservaFallidaPage() {
+    return (
+        <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center"><CustomLoader /></div>}>
+            <ReservaFallidaContent />
+        </Suspense>
     );
 }

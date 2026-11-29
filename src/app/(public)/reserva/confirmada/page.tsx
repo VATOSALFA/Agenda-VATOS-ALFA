@@ -3,11 +3,9 @@
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { CheckCircle, Calendar, Clock, MapPin, RotateCcw } from 'lucide-react';
+import { CheckCircle, Calendar, Clock, MapPin, RotateCcw, Scissors, User } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { CustomLoader } from '@/components/ui/custom-loader';
-import { doc, getDoc } from 'firebase/firestore';
-import { db } from '@/lib/firebase-client';
 import { trackGoogleAdsReservation } from '@/lib/google-ads';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
@@ -15,43 +13,53 @@ import { es } from 'date-fns/locale';
 export default function ReservaConfirmadaPage() {
     const searchParams = useSearchParams();
     const router = useRouter();
-    const reservationId = searchParams.get('external_reference') || searchParams.get('reservationId');
+    const reservationId = searchParams.get('external_reference') || searchParams.get('reservationId') || searchParams.get('reservation_id');
     const paymentId = searchParams.get('payment_id') || searchParams.get('collection_id');
 
     const [reservation, setReservation] = useState<any>(null);
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
+        let cancelled = false;
         const fetchReservation = async () => {
             if (!reservationId) {
                 setLoading(false);
                 return;
             }
             try {
-                // Ensure payment is verified and reservation document is created even if MP webhook had a slight delay
-                await fetch(`/api/mercado-pago-webhook?reservationId=${encodeURIComponent(reservationId)}`).catch(() => null);
+                // Verify payment on server and retrieve safe public summary without requiring client Firestore auth
+                const verifyOnce = async () => {
+                    const resp = await fetch(`/api/mercado-pago-webhook?reservationId=${encodeURIComponent(reservationId)}`, {
+                        cache: 'no-store',
+                    });
+                    if (!resp.ok) return null;
+                    return resp.json().catch(() => null);
+                };
 
-                const docRef = doc(db, 'reservas', reservationId);
-                const docSnap = await getDoc(docRef);
-                if (docSnap.exists()) {
-                    const resData: any = { id: docSnap.id, ...(docSnap.data() as any) };
+                let verifyData = await verifyOnce();
+                if (!verifyData?.reservation && !cancelled) {
+                    await new Promise((r) => setTimeout(r, 1800));
+                    verifyData = await verifyOnce();
+                }
+
+                if (!cancelled && verifyData?.reservation) {
+                    const resData = verifyData.reservation;
                     setReservation(resData);
-
-                    // Trigger isolated conversion tracking for confirmed online reservation
                     trackGoogleAdsReservation({
-                        reservationId: docSnap.id,
-                        value: Number(resData.totalAmount || resData.precio_total || resData.precio || resData.total || 0),
+                        reservationId: resData.id || reservationId,
+                        value: Number(resData.total || verifyData.amount || 0),
                         currency: 'MXN',
                     });
                 }
             } catch (error) {
                 console.error("Error fetching reservation:", error);
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
 
         fetchReservation();
+        return () => { cancelled = true; };
     }, [reservationId]);
 
     if (loading) {
@@ -90,7 +98,19 @@ export default function ReservaConfirmadaPage() {
                 <CardContent className="space-y-6 p-6">
                     {reservation ? (
                         <div className="space-y-4">
-                            <div className="bg-slate-950/60 p-4 rounded-xl space-y-3 border border-slate-800">
+                            <div className="bg-slate-950/60 p-4 rounded-xl space-y-2.5 border border-slate-800">
+                                {reservation.servicio && (
+                                    <div className="flex items-center gap-3 text-slate-200">
+                                        <Scissors className="w-4 h-4 text-blue-400 shrink-0" />
+                                        <span className="font-semibold text-sm">{reservation.servicio}</span>
+                                    </div>
+                                )}
+                                {reservation.barbero_nombre && (
+                                    <div className="flex items-center gap-3 text-slate-200">
+                                        <User className="w-4 h-4 text-blue-400 shrink-0" />
+                                        <span className="text-sm text-slate-300">Con <strong className="text-white">{reservation.barbero_nombre}</strong></span>
+                                    </div>
+                                )}
                                 {displayDateStr && (
                                     <div className="flex items-center gap-3 text-slate-200">
                                         <Calendar className="w-4 h-4 text-blue-400 shrink-0" />
@@ -105,10 +125,18 @@ export default function ReservaConfirmadaPage() {
                                         <span className="font-semibold text-sm">{displayTimeStr} hrs</span>
                                     </div>
                                 )}
-                                {(reservation.local_id || reservation.locationId) && (
+                                {(reservation.local_nombre || reservation.local_id || reservation.locationId) && (
                                     <div className="flex items-center gap-3 text-slate-200">
                                         <MapPin className="w-4 h-4 text-blue-400 shrink-0" />
-                                        <span className="text-xs text-slate-400">Sucursal Confirmada</span>
+                                        <span className="text-xs text-slate-400">{reservation.local_nombre || 'Sucursal Confirmada'}</span>
+                                    </div>
+                                )}
+                                {Number(reservation.anticipo_pagado || 0) > 0 && (
+                                    <div className="pt-2 mt-1 border-t border-slate-800 flex items-center justify-between text-xs">
+                                        <span className="text-slate-400">Pagado en línea:</span>
+                                        <span className="font-bold font-sans text-blue-400">
+                                            ${Number(reservation.anticipo_pagado).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN
+                                        </span>
                                     </div>
                                 )}
                             </div>

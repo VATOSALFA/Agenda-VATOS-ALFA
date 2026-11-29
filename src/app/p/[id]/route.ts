@@ -362,8 +362,33 @@ export async function GET(
           'Ver detalles',
           `https://vatosalfa.com/reserva/confirmada?reservation_id=${resolvedDocId}`
         ),
-        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
       );
+    }
+
+    // Verificación en vivo con Mercado Pago antes de cobrar: evita cobros dobles si el cliente ya pagó pero el webhook aún está en tránsito
+    const liveMpToken = await getMercadoPagoToken(db);
+    if (liveMpToken && mode === 'deposit') {
+      try {
+        const mpCheckRes = await fetch(
+          `https://api.mercadopago.com/v1/payments/search?external_reference=${encodeURIComponent(resolvedDocId)}&status=approved&limit=1`,
+          { headers: { Authorization: `Bearer ${liveMpToken}` } }
+        );
+        if (mpCheckRes.ok) {
+          const mpCheckData = await mpCheckRes.json();
+          if (Array.isArray(mpCheckData.results) && mpCheckData.results.length > 0) {
+            return new NextResponse(
+              renderStatusHtml(
+                '¡Anticipo ya confirmado!',
+                'Detectamos que tu pago ya fue aprobado en Mercado Pago. No es necesario volver a pagar.',
+                'Ver confirmación',
+                `https://vatosalfa.com/reserva/confirmada?external_reference=${resolvedDocId}`
+              ),
+              { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+            );
+          }
+        }
+      } catch (_) {}
     }
 
     const itemsSum = Array.isArray(resData.items)

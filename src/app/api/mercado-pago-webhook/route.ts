@@ -232,8 +232,15 @@ async function processApprovedPayment(
             if (boundRef && boundRef !== external_reference) {
                 throw new Error(`REPLAY_DETECTED:${mpPaymentIdStr}:${boundRef}`);
             }
-            txOutcome = 'already_processed';
-            return;
+            // Self-healing: si el pago quedó marcado como procesado pero no se creó ni la reserva ni la venta (ni recarga), permitir recuperación
+            const hasPersistedOutcome = isOnlineTopup
+                ? Boolean(recargaDoc?.exists && recargaDoc.data()?.acreditado === true)
+                : Boolean(reservaDoc.exists || saleDoc.exists);
+            if (hasPersistedOutcome) {
+                txOutcome = 'already_processed';
+                return;
+            }
+            console.warn(`[Next.js] Self-healing orphaned mp_processed_payments/${mpPaymentIdStr} for ${external_reference}`);
         }
 
         let topupClientRef: any = null;
@@ -1213,6 +1220,47 @@ export async function GET(req: NextRequest) {
 
         const db = getDb();
 
+        const buildPublicReservationSummary = async (resId: string, rData: any) => {
+            let barberPublicName = String(rData.barbero_nombre || '').trim();
+            const proId = rData.barbero_id || rData.professionalId || rData.items?.[0]?.barbero_id;
+            if (proId) {
+                try {
+                    const pDoc = await db.collection('profesionales').doc(String(proId)).get();
+                    if (pDoc.exists) {
+                        const pd = pDoc.data() || {};
+                        barberPublicName = pd.publicName || pd.name || barberPublicName;
+                    }
+                } catch (_) {}
+            }
+            let localName = 'VATOS ALFA Barber Shop';
+            if (rData.local_id && rData.local_id !== 'default') {
+                try {
+                    const lDoc = await db.collection('locales').doc(String(rData.local_id)).get();
+                    if (lDoc.exists) {
+                        localName = lDoc.data()?.name || localName;
+                    }
+                } catch (_) {}
+            }
+            const servicio =
+                rData.servicio ||
+                (Array.isArray(rData.items) && rData.items.length > 0
+                    ? rData.items.map((it: any) => it.nombre || it.servicio).filter(Boolean).join(', ')
+                    : 'Servicio de Barbería');
+            return {
+                id: resId,
+                fecha: rData.fecha || rData.date || '',
+                hora_inicio: rData.hora_inicio || rData.time || '',
+                servicio,
+                barbero_nombre: barberPublicName || 'Profesional',
+                local_nombre: localName,
+                total: Number(rData.precio || rData.total || rData.totalAmount || 0),
+                anticipo_pagado: Number(rData.anticipo_pagado || rData.anticipoPagado || rData.monto_pagado || 0),
+                saldo_pendiente: Number(rData.saldo_pendiente ?? 0),
+                pago_estado: rData.pago_estado || '',
+                estado: rData.estado || 'Confirmado',
+            };
+        };
+
         // 1. Fast check: Is the reservation already created & confirmed in Firestore?
         try {
             const existingRes = await db.collection('reservas').doc(reservationId).get();
@@ -1223,11 +1271,13 @@ export async function GET(req: NextRequest) {
                     rData.pago_estado === 'Pagado' ||
                     Number(rData.anticipo_pagado || rData.monto_pagado || 0) > 0;
                 if (isPaid && rData.fecha) {
+                    const summary = await buildPublicReservationSummary(existingRes.id, rData);
                     return NextResponse.json({
                         verified: true,
                         reservationId: existingRes.id,
                         amount: rData.anticipo_pagado || rData.monto_pagado,
                         status: 'approved',
+                        reservation: summary,
                     });
                 }
             }
@@ -1250,11 +1300,19 @@ export async function GET(req: NextRequest) {
             const approvedPayment = searchData.results?.find((p: any) => p.status === 'approved');
             if (approvedPayment) {
                 await processApprovedPayment(db, approvedPayment, reservationId);
+                let summary: any = null;
+                try {
+                    const createdRes = await db.collection('reservas').doc(reservationId).get();
+                    if (createdRes.exists) {
+                        summary = await buildPublicReservationSummary(createdRes.id, createdRes.data() || {});
+                    }
+                } catch (_) {}
                 return NextResponse.json({
                     verified: true,
                     reservationId,
                     amount: approvedPayment.transaction_amount,
                     status: 'approved',
+                    ...(summary ? { reservation: summary } : {}),
                 });
             }
         }

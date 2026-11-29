@@ -1,12 +1,37 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
+import { Suspense, useEffect } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Clock, Info } from 'lucide-react';
+import { CustomLoader } from '@/components/ui/custom-loader';
 
-export default function ReservaPendientePage() {
+function ReservaPendienteContent() {
     const router = useRouter();
+    const searchParams = useSearchParams();
+    const reservationId = searchParams.get('external_reference') || searchParams.get('reservationId') || searchParams.get('reservation_id');
+
+    useEffect(() => {
+        if (!reservationId) return;
+        let cancelled = false;
+        const check = () => {
+            fetch(`/api/mercado-pago-webhook?reservationId=${encodeURIComponent(reservationId)}`, { cache: 'no-store' })
+                .then((r) => r.json())
+                .then((data) => {
+                    if (!cancelled && data?.verified) {
+                        router.replace(`/reserva/confirmada?external_reference=${encodeURIComponent(reservationId)}`);
+                    }
+                })
+                .catch(() => {});
+        };
+        check();
+        const interval = setInterval(check, 5000);
+        return () => {
+            cancelled = true;
+            clearInterval(interval);
+        };
+    }, [reservationId, router]);
 
     return (
         <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 relative overflow-hidden">
@@ -58,5 +83,13 @@ export default function ReservaPendientePage() {
                 </CardContent>
             </Card>
         </div>
+    );
+}
+
+export default function ReservaPendientePage() {
+    return (
+        <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center"><CustomLoader /></div>}>
+            <ReservaPendienteContent />
+        </Suspense>
     );
 }

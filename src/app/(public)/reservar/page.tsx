@@ -1099,6 +1099,16 @@ export default function BookingPage() {
 
                     const data = await response.json();
 
+                    if (response.status === 409 && data?.duplicateConfirmed && data?.existingReservation?.id) {
+                        toast({
+                            title: '¡Tu cita ya está confirmada!',
+                            description: data.error || 'Ya tienes un anticipo pagado para esta fecha. Te mostramos tu confirmación sin cobrarte doble.',
+                            duration: 8000,
+                        });
+                        window.location.href = `/reserva/confirmada?external_reference=${encodeURIComponent(data.existingReservation.id)}`;
+                        return;
+                    }
+
                     // PRODUCTION MODE PREPARATION: 
                     // User requested "Real Production Tests". We use the standard INIT_POINT.
                     // This allows valid real payments even from localhost.

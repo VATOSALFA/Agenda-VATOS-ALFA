@@ -311,6 +311,53 @@ export async function GET(
     }
 
     if (!resDoc.exists) {
+      // Respaldo para reservas en línea pendientes de pago (mp_checkout_drafts):
+      // Permite que el enlace corto /p/{id} funcione igual de limpio que el de recepción (redirección HTTP 302 directa)
+      const draftDoc = await db.collection('mp_checkout_drafts').doc(reservationId).get();
+      if (draftDoc.exists) {
+        const draftData = draftDoc.data() || {};
+        const createdMs =
+          draftData.createdAt?.toMillis?.() ||
+          (draftData.createdAt ? new Date(draftData.createdAt).getTime() : 0);
+        const isExpired = createdMs > 0 && Date.now() - createdMs > 2 * 60 * 60 * 1000;
+
+        const draftMpToken = await getMercadoPagoToken(db);
+        if (draftMpToken) {
+          try {
+            const mpCheckRes = await fetch(
+              `https://api.mercadopago.com/v1/payments/search?external_reference=${encodeURIComponent(reservationId)}&status=approved&limit=1`,
+              { headers: { Authorization: `Bearer ${draftMpToken}` } }
+            );
+            if (mpCheckRes.ok) {
+              const mpCheckData = await mpCheckRes.json();
+              if (Array.isArray(mpCheckData.results) && mpCheckData.results.length > 0) {
+                return new NextResponse(
+                  renderStatusHtml(
+                    '¡Anticipo ya confirmado!',
+                    'Detectamos que tu pago ya fue aprobado en Mercado Pago. No es necesario volver a pagar.',
+                    'Ver confirmación',
+                    `https://vatosalfa.com/reserva/confirmada?external_reference=${encodeURIComponent(reservationId)}`
+                  ),
+                  { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+                );
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (!isExpired && draftData.init_point) {
+          if (wantsJson) {
+            return NextResponse.json({
+              id: draftData.preferenceId || reservationId,
+              initPoint: draftData.init_point,
+            });
+          }
+          const draftRedirect = NextResponse.redirect(draftData.init_point, 302);
+          draftRedirect.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+          return draftRedirect;
+        }
+      }
+
       if (wantsJson) {
         return NextResponse.json(
           { error: 'Reserva no encontrada', reservationId },

@@ -246,6 +246,24 @@ export async function POST(req: NextRequest) {
             );
         }
 
+        const cleanPayerEmail = typeof payer?.email === 'string' ? payer.email.trim().toLowerCase() : '';
+        const cleanPayerName = typeof payer?.name === 'string' ? payer.name.trim().replace(/\s+/g, ' ') : '';
+        const cleanPayerSurname = typeof payer?.lastName === 'string' ? payer.lastName.trim().replace(/\s+/g, ' ') : '';
+        const rawPayerDigits = typeof payer?.phone === 'string' ? payer.phone.replace(/\D/g, '') : '';
+        const cleanMxPhone =
+            rawPayerDigits.length === 10
+                ? rawPayerDigits
+                : (rawPayerDigits.length === 12 && rawPayerDigits.startsWith('52')
+                    ? rawPayerDigits.slice(2)
+                    : '');
+
+        const sanitizedPayer = {
+            ...payer,
+            ...(cleanPayerEmail ? { email: cleanPayerEmail } : {}),
+            ...(cleanPayerName ? { name: cleanPayerName } : {}),
+            ...(cleanPayerSurname ? { lastName: cleanPayerSurname } : {}),
+        };
+
         if (bookingList.length > 0 && !existingResData) {
             // ANTI-DUPLICATE PROTECTION: Verificar si el mismo cliente (teléfono o correo) ya tiene una cita
             // confirmada/pagada ese mismo día para evitar cobros dobles si volvió a intentar pagar
@@ -253,7 +271,7 @@ export async function POST(req: NextRequest) {
                 try {
                     const targetDate = String(bookingList[0]?.date || bookingList[0]?.fecha || '').trim();
                     const rawPhone = String(payer?.phone || bookingList[0]?.client?.phone || '').replace(/\D/g, '').slice(-10);
-                    const rawEmail = String(payer?.email || bookingList[0]?.client?.email || '').trim().toLowerCase();
+                    const rawEmail = String(cleanPayerEmail || bookingList[0]?.client?.email || '').trim().toLowerCase();
 
                     if (targetDate && (rawPhone.length === 10 || rawEmail.includes('@'))) {
                         const sameDaySnap = await db.collection('reservas').where('fecha', '==', targetDate).get();
@@ -300,11 +318,21 @@ export async function POST(req: NextRequest) {
             }
 
             bookingList[0].id = reservationId;
+            for (const b of bookingList) {
+                if (b && typeof b.client === 'object' && b.client !== null) {
+                    b.client = {
+                        ...b.client,
+                        ...(cleanPayerName ? { name: cleanPayerName } : {}),
+                        ...(cleanPayerSurname ? { lastName: cleanPayerSurname } : {}),
+                        ...(cleanPayerEmail ? { email: cleanPayerEmail } : {}),
+                    };
+                }
+            }
             try {
                 await db.collection('mp_checkout_drafts').doc(reservationId).set({
                     reservationId,
                     bookingData: bookingList,
-                    payer,
+                    payer: sanitizedPayer,
                     serverCalculatedFullAmount,
                     serverCalculatedMinAmount,
                     createdAt: new Date(),
@@ -317,18 +345,18 @@ export async function POST(req: NextRequest) {
         const bodyData = {
             items: items.map((item: any) => ({
                 ...item,
-                unit_price: Number(item.unit_price),
+                unit_price: Math.round(Number(item.unit_price) * 100) / 100,
                 category_id: item.category_id || 'services',
                 description: item.description || item.title || 'Servicio de Barbería'
             })),
             payer: {
-                ...(payer.email && payer.email.includes('@') ? { email: payer.email } : {}),
-                ...(payer.name && payer.name.length > 2 && !['cita', 'cliente', 'usuario'].includes(payer.name.toLowerCase()) ? { name: payer.name } : {}),
-                ...(payer.lastName && payer.lastName.length > 2 ? { surname: payer.lastName } : {}),
-                ...(payer.phone && payer.phone.replace(/\D/g, '').length === 10 ? {
+                ...(cleanPayerEmail && cleanPayerEmail.includes('@') ? { email: cleanPayerEmail } : {}),
+                ...(cleanPayerName.length >= 2 && !['cita', 'cliente', 'usuario'].includes(cleanPayerName.toLowerCase()) ? { name: cleanPayerName } : {}),
+                ...(cleanPayerSurname.length >= 2 ? { surname: cleanPayerSurname } : {}),
+                ...(cleanMxPhone.length === 10 ? {
                     phone: {
                         area_code: '52',
-                        number: payer.phone.replace(/\D/g, '')
+                        number: cleanMxPhone
                     }
                 } : {})
             },
@@ -351,6 +379,16 @@ export async function POST(req: NextRequest) {
         };
 
         const result = await preference.create({ body: bodyData });
+
+        if (bookingList.length > 0 && !existingResData && result.init_point) {
+            await db.collection('mp_checkout_drafts').doc(reservationId).set(
+                {
+                    init_point: result.init_point,
+                    preferenceId: result.id || null,
+                },
+                { merge: true }
+            ).catch(() => {});
+        }
 
         return NextResponse.json({
             id: result.id,

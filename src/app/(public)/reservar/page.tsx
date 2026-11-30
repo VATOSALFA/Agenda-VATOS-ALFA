@@ -167,6 +167,8 @@ export default function BookingPage() {
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [pendingPaymentReservationId, setPendingPaymentReservationId] = useState<string | null>(null);
     const [pendingPaymentInitPoint, setPendingPaymentInitPoint] = useState<string | null>(null);
+    const [redirectStalled, setRedirectStalled] = useState(false);
+    const [copiedPaymentLink, setCopiedPaymentLink] = useState(false);
     const [verifyingPaymentManual, setVerifyingPaymentManual] = useState(false);
 
     useEffect(() => {
@@ -179,6 +181,8 @@ export default function BookingPage() {
                 const data = await res.json();
                 if (active && data?.verified) {
                     setPendingPaymentReservationId(null);
+                    setPendingPaymentInitPoint(null);
+                    setRedirectStalled(false);
                     setIsSubmitting(false);
                     setVerifyingPaymentManual(false);
                     setStep(5);
@@ -200,6 +204,27 @@ export default function BookingPage() {
             document.removeEventListener('visibilitychange', onFocusOrVisible);
         };
     }, [pendingPaymentReservationId]);
+
+    // Si el navegador interno (Instagram/Facebook/WebView) bloquea la redirección automática o el cliente regresa con "Atrás",
+    // liberamos el estado de carga para mostrar el enlace directo nativo sin dejar la pantalla trabada.
+    useEffect(() => {
+        if (!pendingPaymentInitPoint || !pendingPaymentReservationId) return;
+        const stallTimer = setTimeout(() => {
+            setRedirectStalled(true);
+            setIsSubmitting(false);
+        }, 2500);
+        const onPageShowOrVisible = () => {
+            if (document.visibilityState === 'visible') {
+                setRedirectStalled(true);
+                setIsSubmitting(false);
+            }
+        };
+        window.addEventListener('pageshow', onPageShowOrVisible);
+        return () => {
+            clearTimeout(stallTimer);
+            window.removeEventListener('pageshow', onPageShowOrVisible);
+        };
+    }, [pendingPaymentInitPoint, pendingPaymentReservationId]);
     const [historyRequiresDeposit, setHistoryRequiresDeposit] = useState(false);
     const [historyPenaltyPercent, setHistoryPenaltyPercent] = useState(50);
     const [historyPenaltyCount, setHistoryPenaltyCount] = useState(0);
@@ -525,9 +550,15 @@ export default function BookingPage() {
             return sum + price;
         }, 0);
 
+        const combinedTotal = total + productTotal;
+        const rawUpfrontTotal = upfront + productUpfront;
+        const roundedUpfrontTotal = rawUpfrontTotal > 0
+            ? Math.min(combinedTotal, Math.round(rawUpfrontTotal))
+            : 0;
+
         return {
-            totalPrice: total + productTotal,
-            upfrontTotal: upfront + productUpfront,
+            totalPrice: combinedTotal,
+            upfrontTotal: roundedUpfrontTotal,
             isThresholdDepositApplied: thresholdApplied,
             isOpeningHourDepositApplied: openingHourApplied,
             isSameDayDepositApplied: sameDayApplied
@@ -947,6 +978,13 @@ export default function BookingPage() {
             let lastError = "";
 
             // Prepare Booking Data
+            const sanitizedClientDetails = {
+                ...clientDetails,
+                name: String(clientDetails.name || '').trim().replace(/\s+/g, ' '),
+                lastName: String(clientDetails.lastName || '').trim().replace(/\s+/g, ' '),
+                email: String(clientDetails.email || '').trim().toLowerCase(),
+                phone: String(clientDetails.phone || '').trim(),
+            };
             const bookingsPayload: any[] = [];
 
             if (bookingMode === 'combined') {
@@ -993,7 +1031,7 @@ export default function BookingPage() {
                 bookingsPayload.push({
                     id: generateId(),
                     canal_reserva: 'web_publica',
-                    client: clientDetails,
+                    client: sanitizedClientDetails,
                     serviceIds: cart.map(c => c.serviceId),
                     serviceNames: serviceNames,
                     servicePrices: cart.map(c => Number(c.service.price || 0)),
@@ -1008,6 +1046,7 @@ export default function BookingPage() {
                     amountDue: effectiveAmountToPayToday,
                     totalAmount: totalPrice,
                     paymentType: effectiveAmountToPayToday < (totalPrice - 0.01) ? 'deposit' : 'full',
+                    isFullPayment: isPayingFullToday,
                 });
             } else {
                 for (const item of cart) {
@@ -1030,6 +1069,7 @@ export default function BookingPage() {
                     if (isPayingFullToday && itemUpfront > 0) {
                         itemUpfront = itemPrice;
                     }
+                    itemUpfront = itemUpfront > 0 ? Math.min(itemPrice, Math.round(itemUpfront)) : 0;
 
                     const customDur = item.service.durationPorProfesional?.[cfg.professionalId || ''];
                     const duration = Number(customDur !== undefined ? customDur : (item.service.duration || 30));
@@ -1041,7 +1081,7 @@ export default function BookingPage() {
                     bookingsPayload.push({
                         id: generateId(),
                         canal_reserva: 'web_publica',
-                        client: clientDetails,
+                        client: sanitizedClientDetails,
                         serviceIds: [item.serviceId],
                         serviceNames: [item.service.name],
                         servicePrices: [Number(item.service.price || 0)],
@@ -1064,12 +1104,15 @@ export default function BookingPage() {
                         amountDue: itemUpfront,
                         totalAmount: Number(item.service.price || 0),
                         paymentType: itemUpfront < (Number(item.service.price || 0) - 0.01) ? 'deposit' : 'full',
+                        isFullPayment: isPayingFullToday,
                     });
                 }
             }
 
             if (effectiveAmountToPayToday > 0 && !isSandboxMode) {
                 // PAYMENT FLOW - DO NOT CREATE RESERVATION YET
+                const abortCtrl = new AbortController();
+                const fetchTimeout = setTimeout(() => abortCtrl.abort(), 15000);
                 try {
                     const servicesSummaryTitle = [
                         ...cart.map(c => c.service.name),
@@ -1079,6 +1122,7 @@ export default function BookingPage() {
                     const response = await fetch('/api/mercadopago/preference', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
+                        signal: abortCtrl.signal,
                         body: JSON.stringify({
                             // Pass the booking data to be stored in metadata
                             bookingData: bookingsPayload,
@@ -1093,11 +1137,12 @@ export default function BookingPage() {
                                     unit_price: effectiveAmountToPayToday
                                 }
                             ],
-                            payer: clientDetails
+                            payer: sanitizedClientDetails
                         })
                     });
+                    clearTimeout(fetchTimeout);
 
-                    const data = await response.json();
+                    const data = await response.json().catch(() => ({}));
 
                     if (response.status === 409 && data?.duplicateConfirmed && data?.existingReservation?.id) {
                         toast({
@@ -1105,33 +1150,38 @@ export default function BookingPage() {
                             description: data.error || 'Ya tienes un anticipo pagado para esta fecha. Te mostramos tu confirmación sin cobrarte doble.',
                             duration: 8000,
                         });
-                        window.location.href = `/reserva/confirmada?external_reference=${encodeURIComponent(data.existingReservation.id)}`;
+                        window.location.assign(`/reserva/confirmada?external_reference=${encodeURIComponent(data.existingReservation.id)}`);
                         return;
                     }
 
-                    // PRODUCTION MODE PREPARATION: 
-                    // User requested "Real Production Tests". We use the standard INIT_POINT.
-                    // This allows valid real payments even from localhost.
-                    // The redirection issue is solved by the API handles pointing to valid https domain.
+                    if (!response.ok) {
+                        throw new Error(data?.error || 'No se pudo conectar con Mercado Pago. Intenta nuevamente.');
+                    }
 
                     if (data.init_point) {
                         const resIdToTrack = data.reservationId || bookingsPayload[0]?.id || null;
                         if (resIdToTrack) {
                             setPendingPaymentReservationId(resIdToTrack);
                         }
+                        setRedirectStalled(false);
+                        setCopiedPaymentLink(false);
                         setPendingPaymentInitPoint(data.init_point);
-                        window.location.href = data.init_point;
-                        return; // Successfully redirected
+                        window.location.assign(data.init_point);
+                        return; // Redirect initiated; safety timer unlocks UI if WebView blocks navigation
                     } else {
                         throw new Error(data.error || 'No se pudo generar el enlace de pago.');
                     }
 
                 } catch (payError: any) {
+                    clearTimeout(fetchTimeout);
                     console.error("Payment Error Full Details:", payError);
+                    const isTimeout = payError?.name === 'AbortError';
                     toast({
                         variant: 'destructive',
-                        title: 'Error de Pago',
-                        description: payError.message || "Error desconocido al contactar pasarela."
+                        title: isTimeout ? 'Tiempo de espera agotado' : 'Error de Pago',
+                        description: isTimeout
+                            ? 'La conexión tardó demasiado. Verifica tu señal de internet e inténtalo de nuevo.'
+                            : (payError.message || "Error desconocido al contactar pasarela.")
                     });
                     setIsSubmitting(false);
                 }
@@ -2808,27 +2858,54 @@ export default function BookingPage() {
                                 {/* BOTÓN OFICIAL VATOS ALFA DENTRO DE LA TARJETA BLANCA */}
                                 <div className="mt-8 mb-6 flex justify-center animate-in slide-in-from-bottom-3">
                                     <div className="w-full max-w-md">
-                                        <Button
-                                            variant="alfa"
-                                            className="w-full shadow-[0_10px_30px_rgba(32,42,73,0.3),0_0_20px_rgba(59,130,246,0.2)] hover:shadow-[0_14px_35px_rgba(32,42,73,0.4)] h-12 text-base font-bold rounded-xl cursor-pointer transition-all"
-                                            onClick={confirmBooking}
-                                            disabled={isSubmitting}
-                                        >
-                                            {isSubmitting ? (
-                                                <div className="flex items-center gap-2 justify-center">
-                                                    <Loader2 className="h-5 w-5 animate-spin" />
-                                                    <span>{pendingPaymentReservationId ? "Esperando confirmación de Mercado Pago..." : "Procesando..."}</span>
-                                                </div>
-                                            ) : (effectiveAmountToPayToday > 0
-                                                ? (isPayingFullToday
-                                                    ? `Liquidar Total (${formatPrice(effectiveAmountToPayToday)})`
-                                                    : `Proceder al Pago (${formatPrice(effectiveAmountToPayToday)})`)
-                                                : "Confirmar Reserva")}
-                                        </Button>
+                                        {redirectStalled && pendingPaymentInitPoint && !isSubmitting ? (
+                                            <a
+                                                href={pendingPaymentInitPoint}
+                                                target="_top"
+                                                rel="noopener noreferrer"
+                                                className="btn-vatos-alfa font-bold select-none p-[1.5px] border-none overflow-hidden relative inline-flex items-center justify-center rounded-xl w-full h-12 text-base shadow-[0_10px_30px_rgba(32,42,73,0.3),0_0_20px_rgba(59,130,246,0.2)] hover:shadow-[0_14px_35px_rgba(32,42,73,0.4)] cursor-pointer transition-all no-underline"
+                                            >
+                                                <span
+                                                    className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] pointer-events-none animate-conic-laser z-0"
+                                                    aria-hidden="true"
+                                                />
+                                                <span className="relative z-[1] inline-flex items-center justify-center w-full h-full text-white overflow-hidden select-none pointer-events-none bg-gradient-to-b from-[#18223c] to-[#0d1424] rounded-[10.5px]">
+                                                    <span
+                                                        className="absolute inset-0 w-1/2 h-full -skew-x-20 bg-gradient-to-r from-transparent via-white/25 to-transparent animate-btn-light-sweep pointer-events-none z-[2]"
+                                                        aria-hidden="true"
+                                                    />
+                                                    <span className="relative z-10 inline-flex items-center justify-center gap-2 w-full h-full px-3 py-1">
+                                                        <CreditCard className="h-4 w-4 shrink-0 text-slate-300" />
+                                                        <span>Continuar a Mercado Pago ({formatPrice(effectiveAmountToPayToday)})</span>
+                                                        <ArrowRight className="h-4 w-4 shrink-0 text-slate-300" />
+                                                    </span>
+                                                </span>
+                                            </a>
+                                        ) : (
+                                            <Button
+                                                variant="alfa"
+                                                className="w-full shadow-[0_10px_30px_rgba(32,42,73,0.3),0_0_20px_rgba(59,130,246,0.2)] hover:shadow-[0_14px_35px_rgba(32,42,73,0.4)] h-12 text-base font-bold rounded-xl cursor-pointer transition-all"
+                                                onClick={confirmBooking}
+                                                disabled={isSubmitting}
+                                            >
+                                                {isSubmitting ? (
+                                                    <div className="flex items-center gap-2 justify-center">
+                                                        <Loader2 className="h-5 w-5 animate-spin" />
+                                                        <span>{pendingPaymentReservationId ? "Abriendo Mercado Pago..." : "Procesando..."}</span>
+                                                    </div>
+                                                ) : (effectiveAmountToPayToday > 0
+                                                    ? (isPayingFullToday
+                                                        ? `Liquidar Total (${formatPrice(effectiveAmountToPayToday)})`
+                                                        : `Proceder al Pago (${formatPrice(effectiveAmountToPayToday)})`)
+                                                    : "Confirmar Reserva")}
+                                            </Button>
+                                        )}
                                         {pendingPaymentReservationId && (
-                                            <div className="mt-3 p-3 rounded-xl border border-blue-500/40 bg-blue-500/10 text-center space-y-2">
-                                                <p className="text-xs text-muted-foreground leading-relaxed">
-                                                    Si completaste tu pago en la App de Mercado Pago, tu cita se confirmará automáticamente en unos segundos.
+                                            <div className="mt-3 p-3.5 rounded-xl border-2 border-blue-500 bg-blue-50/70 dark:bg-blue-950/40 text-center space-y-2.5 shadow-[0_6px_20px_rgba(59,130,246,0.12)]">
+                                                <p className="text-xs text-foreground/90 leading-relaxed">
+                                                    {redirectStalled
+                                                        ? "Si estás en el navegador interno de Instagram o Facebook y no abrió automáticamente, toca el botón superior o copia el enlace para abrirlo en Safari o Chrome."
+                                                        : "Si completaste tu pago en Mercado Pago, tu cita se confirmará automáticamente en unos segundos."}
                                                 </p>
                                                 <div className="flex flex-col sm:flex-row items-center justify-center gap-2">
                                                     <Button
@@ -2836,7 +2913,7 @@ export default function BookingPage() {
                                                         variant="outline"
                                                         size="sm"
                                                         disabled={verifyingPaymentManual}
-                                                        className="w-full sm:w-auto text-xs font-semibold border-blue-500/50 text-blue-600 dark:text-blue-400 cursor-pointer"
+                                                        className="w-full sm:w-auto text-xs font-semibold border-blue-500/60 text-blue-600 dark:text-blue-400 cursor-pointer"
                                                         onClick={async () => {
                                                             setVerifyingPaymentManual(true);
                                                             try {
@@ -2844,6 +2921,8 @@ export default function BookingPage() {
                                                                 const data = await res.json();
                                                                 if (data?.verified) {
                                                                     setPendingPaymentReservationId(null);
+                                                                    setPendingPaymentInitPoint(null);
+                                                                    setRedirectStalled(false);
                                                                     setIsSubmitting(false);
                                                                     setStep(5);
                                                                 } else {
@@ -2858,21 +2937,47 @@ export default function BookingPage() {
                                                             }
                                                         }}
                                                     >
-                                                        {verifyingPaymentManual ? 'Verificando...' : 'Ya realicé mi pago, verificar ahora'}
+                                                        {verifyingPaymentManual ? 'Verificando...' : 'Ya realicé mi pago, verificar'}
                                                     </Button>
-                                                    {pendingPaymentInitPoint && (
-                                                        <Button
-                                                            type="button"
-                                                            variant="ghost"
-                                                            size="sm"
-                                                            className="w-full sm:w-auto text-xs text-muted-foreground hover:text-foreground cursor-pointer"
-                                                            onClick={() => {
-                                                                window.location.href = pendingPaymentInitPoint;
-                                                            }}
-                                                        >
-                                                            Reabrir Mercado Pago
-                                                        </Button>
-                                                    )}
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        className="w-full sm:w-auto text-xs font-semibold border-border/80 text-foreground cursor-pointer"
+                                                        onClick={async () => {
+                                                            const shortPayUrl = `${window.location.origin}/p/${encodeURIComponent(pendingPaymentReservationId)}`;
+                                                            try {
+                                                                await navigator.clipboard.writeText(shortPayUrl);
+                                                                setCopiedPaymentLink(true);
+                                                                toast({
+                                                                    title: 'Enlace de pago copiado',
+                                                                    description: 'Pégalo en Safari o Chrome para completar tu pago sin bloqueos.',
+                                                                });
+                                                                setTimeout(() => setCopiedPaymentLink(false), 3500);
+                                                            } catch (_) {
+                                                                if (pendingPaymentInitPoint) {
+                                                                    window.location.assign(pendingPaymentInitPoint);
+                                                                }
+                                                            }
+                                                        }}
+                                                    >
+                                                        <Share2 className="h-3.5 w-3.5 mr-1.5 text-slate-400" />
+                                                        {copiedPaymentLink ? '¡Enlace copiado!' : 'Copiar enlace de pago'}
+                                                    </Button>
+                                                </div>
+                                                <div className="pt-0.5">
+                                                    <button
+                                                        type="button"
+                                                        className="text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-2 cursor-pointer"
+                                                        onClick={() => {
+                                                            setPendingPaymentReservationId(null);
+                                                            setPendingPaymentInitPoint(null);
+                                                            setRedirectStalled(false);
+                                                            setIsSubmitting(false);
+                                                        }}
+                                                    >
+                                                        Cancelar espera y volver a intentar
+                                                    </button>
                                                 </div>
                                             </div>
                                         )}

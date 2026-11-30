@@ -1,10 +1,16 @@
 {
-  "silent": true,
-  "showModal": false,
-  "preserveVersion": true,
-  "version": "1794693695801",
-  "title": "",
-  "summary": "",
-  "notes": [],
-  "updatedAt": "2026-11-20T15:54:00Z"
+  "silent": false,
+  "showModal": true,
+  "preserveVersion": false,
+  "version": "1795999719497",
+  "title": "Actualización de Seguridad, Pagos y Asistente",
+  "summary": "Mejoras críticas en pasarela de pagos web, validación inteligente de clientes y recibos.",
+  "notes": [
+    "Protección anti-homónimos y alta automática de clientes nuevos en Asistente Janeth verificando número celular.",
+    "Blindaje en pasarela de pagos web (/reservar) con redondeo automático de anticipo y enlace directo de respaldo.",
+    "Desglose completo y exacto de productos y servicios en comprobantes de pago de recepción.",
+    "Blindaje contra cobros duplicados y procesamiento atómico en pasarela de pagos.",
+    "Optimización de combinaciones e historial unificado de clientes sin bloqueos de interfaz."
+  ],
+  "updatedAt": "2026-11-29T18:49:00Z"
 }

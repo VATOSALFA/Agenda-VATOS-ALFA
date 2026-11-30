@@ -1599,6 +1599,12 @@ export function NewReservationForm({
         const resRef = doc(db, targetCollection, initialData.id);
         const editPayload: Record<string, any> = {
           ...dataToSave,
+          customer: {
+            id: data.cliente_id || '',
+            nombre: dataToSave.cliente_nombre || '',
+            telefono: dataToSave.cliente_telefono || '',
+            correo: dataToSave.cliente_email || '',
+          },
           ...(!effectiveDepositPaid
             ? {
                 mercado_pago_link: deleteField(),

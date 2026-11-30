@@ -559,202 +559,410 @@ async function resolveServiceForGerencia(
   };
 }
 
-async function resolveOrCreateClientForGerencia(
+function formatPersonTitleCase(raw: string): { firstName: string; lastName: string; fullName: string } {
+  const lowercaseConnectors = new Set(['de', 'del', 'la', 'las', 'los', 'y']);
+  const words = String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .split(' ')
+    .filter(Boolean)
+    .map((w, idx) => {
+      const lower = w.toLowerCase();
+      if (idx > 0 && lowercaseConnectors.has(lower)) return lower;
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    });
+  const firstName = words[0] || 'Cliente';
+  const lastName = words.slice(1).join(' ');
+  return {
+    firstName,
+    lastName,
+    fullName: `${firstName} ${lastName}`.trim(),
+  };
+}
+
+async function generateNextSequentialClientNumber(db: any): Promise<number> {
+  let maxVal = 0;
+  try {
+    const clientsCol = db.collection('clientes');
+    const [snapString, snapNumber] = await Promise.all([
+      clientsCol.orderBy('numero_cliente', 'desc').limit(1).get().catch(() => null),
+      clientsCol.where('numero_cliente', '>=', 0).orderBy('numero_cliente', 'desc').limit(1).get().catch(() => null),
+    ]);
+    if (snapString && !snapString.empty) {
+      const v = Number(snapString.docs[0].data()?.numero_cliente);
+      if (!isNaN(v)) maxVal = Math.max(maxVal, v);
+    }
+    if (snapNumber && !snapNumber.empty) {
+      const v = Number(snapNumber.docs[0].data()?.numero_cliente);
+      if (!isNaN(v)) maxVal = Math.max(maxVal, v);
+    }
+  } catch (err) {
+    console.warn('[Janet] Fallback generating sequential client number:', err);
+  }
+  return maxVal > 0 ? maxVal + 1 : Math.floor(10000 + Math.random() * 9000);
+}
+
+interface ResolvedGerenciaClient {
+  id: string;
+  nombre: string;
+  telefono: string;
+  correo: string;
+  numeroCliente: string;
+  notas: string;
+  exentoAnticipo: boolean;
+  citasNoAsistidas: number;
+  citasAsistidas: number;
+}
+
+function mapDocToGerenciaClient(id: string, cd: any): ResolvedGerenciaClient {
+  const fullName = `${cd.nombre || ''} ${cd.apellido || ''}`.trim() || 'Cliente';
+  return {
+    id,
+    nombre: fullName,
+    telefono: String(cd.telefono || '').trim(),
+    correo: String(cd.correo || cd.email || '').trim(),
+    numeroCliente: String(cd.numero_cliente ?? cd.numeroCliente ?? '').trim(),
+    notas: String(cd.notas || cd.nota || ''),
+    exentoAnticipo: Boolean(cd.exento_anticipo === true && (Number(cd.faltas_desde_exencion) || 0) < 2),
+    citasNoAsistidas: Number(cd.citas_no_asistidas) || 0,
+    citasAsistidas: Number(cd.citas_asistidas) || 0,
+  };
+}
+
+async function findClientByExactPhone10(db: any, rawPhone?: string): Promise<ResolvedGerenciaClient | null> {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (digits.length < 10) return null;
+  const last10 = digits.slice(-10);
+
+  const variants = Array.from(new Set([last10, digits, `52${last10}`, `+52${last10}`, `521${last10}`]));
+  for (const v of variants) {
+    const snap = await db.collection('clientes').where('telefono', '==', v).limit(3).get();
+    const activeDoc = snap.docs.find((d: any) => d.data()?.activo !== false);
+    if (activeDoc) {
+      return mapDocToGerenciaClient(activeDoc.id, activeDoc.data());
+    }
+  }
+
+  const allSnap = await db.collection('clientes').get();
+  for (const d of allSnap.docs) {
+    const cd = d.data();
+    if (cd.activo === false) continue;
+    const cDigits = String(cd.telefono || '').replace(/\D/g, '');
+    if (cDigits.length >= 10 && cDigits.slice(-10) === last10) {
+      return mapDocToGerenciaClient(d.id, cd);
+    }
+  }
+  return null;
+}
+
+function areClientNamesCompatible(providedName?: string, storedFullName?: string): boolean {
+  const qNorm = normalizeName(providedName || '');
+  if (!qNorm) return true;
+  const cNorm = normalizeName(storedFullName || '');
+  if (!cNorm) return true;
+  if (cNorm === qNorm || cNorm.includes(qNorm) || qNorm.includes(cNorm)) return true;
+  if (stringSimilarity(qNorm, cNorm) >= 0.72) return true;
+
+  const qTokens = qNorm.split(/\s+/).filter((t) => t.length >= 3);
+  const cTokens = cNorm.split(/\s+/).filter((t) => t.length >= 3);
+  if (qTokens.length === 0 || cTokens.length === 0) return true;
+
+  return qTokens.some((qt) =>
+    cTokens.some((ct) => qt === ct || stringSimilarity(qt, ct) >= 0.78)
+  );
+}
+
+async function searchClientCandidatesByName(db: any, rawName: string): Promise<Array<ResolvedGerenciaClient & { score: number }>> {
+  const qNorm = normalizeName(rawName || '');
+  if (!qNorm) return [];
+
+  const snap = await db.collection('clientes').get();
+  const candidates: Array<ResolvedGerenciaClient & { score: number }> = [];
+
+  snap.forEach((d: any) => {
+    const cd = d.data();
+    if (cd.activo === false) return;
+    const cFullName = `${cd.nombre || ''} ${cd.apellido || ''}`.trim();
+    const cFullNameNorm = normalizeName(cFullName);
+    if (!cFullNameNorm) return;
+
+    let score = 0;
+    if (cFullNameNorm === qNorm) {
+      score = 100;
+    } else if (cFullNameNorm.includes(qNorm)) {
+      score = 84;
+    } else {
+      const tokens = qNorm.split(/\s+/).filter((t: string) => t.length > 1);
+      const cTokens = cFullNameNorm.split(/\s+/).filter((t: string) => t.length > 1);
+      if (tokens.length > 0 && tokens.every((t: string) => cFullNameNorm.includes(t))) {
+        score = 80;
+      } else {
+        const sim = stringSimilarity(qNorm, cFullNameNorm);
+        if (sim >= 0.84) {
+          score = Math.round(sim * 85);
+        } else if (tokens.length >= 2 && cTokens.length >= 2) {
+          const matchedTokens = tokens.filter((t: string) =>
+            cTokens.some((ct: string) => t === ct || stringSimilarity(t, ct) >= 0.8)
+          );
+          if (matchedTokens.length === tokens.length) {
+            score = 78;
+          }
+        }
+      }
+    }
+
+    if (score >= 75) {
+      candidates.push({
+        ...mapDocToGerenciaClient(d.id, cd),
+        score,
+      });
+    }
+  });
+
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates;
+}
+
+async function createNewClientOfficialForGerencia(
+  db: any,
+  params: {
+    nombreCompleto: string;
+    telefono: string;
+    correo?: string;
+    notas?: string;
+    caller: ReturnType<typeof getCallerInfo>;
+  }
+): Promise<{ alreadyExisted: boolean; client: ResolvedGerenciaClient }> {
+  const cleanDigits = String(params.telefono || '').replace(/\D/g, '');
+  const last10 = cleanDigits.slice(-10);
+
+  if (last10.length === 10) {
+    const existing = await findClientByExactPhone10(db, last10);
+    if (existing) {
+      return { alreadyExisted: true, client: existing };
+    }
+  }
+
+  const parsedName = formatPersonTitleCase(params.nombreCompleto);
+  const nextNum = await generateNextSequentialClientNumber(db);
+  const cleanEmail = String(params.correo || '').trim().toLowerCase();
+  const cleanNotes = String(params.notas || '').trim();
+
+  const newDocRef = await db.collection('clientes').add({
+    nombre: parsedName.firstName,
+    apellido: parsedName.lastName,
+    telefono: last10 || cleanDigits,
+    correo: cleanEmail,
+    notas: cleanNotes,
+    fecha_nacimiento: null,
+    cumpleanos: null,
+    creado_en: Timestamp.now(),
+    activo: true,
+    numero_cliente: nextNum,
+    origen: 'janet_gerencia',
+  });
+
+  await db.collection('audit_logs').add({
+    action: `Alta de Cliente Nuevo (${params.caller.assistantName})`,
+    details: `Cliente nuevo registrado: ${parsedName.fullName} (#${nextNum}, Cel: ${last10 || 'S/N'}) por instrucción de ${params.caller.operatorName}.`,
+    userId: params.caller.auditUserId,
+    userName: `${params.caller.creatorDisplay} (${params.caller.auditUserRole})`,
+    userRole: params.caller.auditUserRole,
+    severity: 'info',
+    entityId: newDocRef.id,
+    localId: 'rkbEgvwP67JliXQ1Qeyj',
+    timestamp: FieldValue.serverTimestamp(),
+  });
+
+  return {
+    alreadyExisted: false,
+    client: {
+      id: newDocRef.id,
+      nombre: parsedName.fullName,
+      telefono: last10 || cleanDigits,
+      correo: cleanEmail,
+      numeroCliente: String(nextNum),
+      notas: cleanNotes,
+      exentoAnticipo: false,
+      citasNoAsistidas: 0,
+      citasAsistidas: 0,
+    },
+  };
+}
+
+async function resolveExistingClientStrictForGerencia(
   db: any,
   nombreCliente?: string,
   telefonoCliente?: string,
   numeroCliente?: string
 ): Promise<{
-  id: string;
-  nombre: string;
-  telefono: string;
-  correo: string;
-  numeroCliente?: string;
-  notas?: string;
-  fueEncontrado: boolean;
-  exentoAnticipo: boolean;
-  citasNoAsistidas: number;
-  citasAsistidas: number;
+  ok: boolean;
+  client?: ResolvedGerenciaClient;
+  errorMensaje?: string;
 }> {
-  const cleanPhone = (telefonoCliente || '').replace(/\D/g, '');
-  const rawQuery = (nombreCliente || '').trim();
-  const qNumClean = (numeroCliente || rawQuery).replace(/^cliente\s*#?|^#/, '').trim();
+  const cleanPhone = String(telefonoCliente || '').replace(/\D/g, '');
+  const rawName = String(nombreCliente || '').trim();
+  const rawNum = String(numeroCliente || '').replace(/^cliente\s*#?|^#/i, '').trim();
 
-  let resolvedId = '';
-  let resolvedName = rawQuery;
-  let resolvedPhone = cleanPhone;
-  let resolvedEmail = '';
-  let resolvedNum = '';
-  let resolvedNotas = '';
-  let fueEncontrado = false;
-  let exentoAnticipo = false;
-  let citasNoAsistidas = 0;
-  let citasAsistidas = 0;
+  if (cleanPhone.length >= 10) {
+    const byPhone = await findClientByExactPhone10(db, cleanPhone);
+    if (!byPhone) {
+      return {
+        ok: false,
+        errorMensaje: `No existe ningún cliente registrado con el número de celular **${cleanPhone.slice(-10)}**.`,
+      };
+    }
+    if (rawName && !areClientNamesCompatible(rawName, byPhone.nombre)) {
+      return {
+        ok: false,
+        errorMensaje: `El celular **${cleanPhone.slice(-10)}** pertenece a **${byPhone.nombre}** (Cliente #${byPhone.numeroCliente || 'S/N'}), no a "${rawName}". Verifica el número antes de continuar.`,
+      };
+    }
+    return { ok: true, client: byPhone };
+  }
 
-  // 1. Buscar directamente por teléfono si tiene al menos 7 dígitos (probando variantes 10 dígitos, con 52, con +52)
-  if (cleanPhone && cleanPhone.length >= 7) {
-    const last10 = cleanPhone.slice(-10);
-    const variants = [cleanPhone, last10, `52${last10}`, `+52${last10}`, `521${last10}`];
-    for (const v of variants) {
-      const pSnap = await db.collection('clientes').where('telefono', '==', v).limit(1).get();
-      if (!pSnap.empty) {
-        const cd = pSnap.docs[0].data();
-        resolvedId = pSnap.docs[0].id;
-        resolvedName = `${cd.nombre || ''} ${cd.apellido || ''}`.trim() || resolvedName;
-        resolvedPhone = cd.telefono || cleanPhone;
-        resolvedEmail = cd.correo || cd.email || '';
-        resolvedNum = String(cd.numero_cliente ?? cd.numeroCliente ?? '');
-        resolvedNotas = cd.notas || cd.nota || '';
-        exentoAnticipo = Boolean(cd.exento_anticipo === true && (Number(cd.faltas_desde_exencion) || 0) < 2);
-        citasNoAsistidas = Number(cd.citas_no_asistidas) || 0;
-        citasAsistidas = Number(cd.citas_asistidas) || 0;
-        fueEncontrado = true;
-        break;
-      }
+  if (rawNum && /^\d+$/.test(rawNum)) {
+    const [sSnap, nSnap] = await Promise.all([
+      db.collection('clientes').where('numero_cliente', '==', rawNum).limit(1).get(),
+      db.collection('clientes').where('numero_cliente', '==', Number(rawNum)).limit(1).get(),
+    ]);
+    const docMatch = !sSnap.empty ? sSnap.docs[0] : (!nSnap.empty ? nSnap.docs[0] : null);
+    if (docMatch) {
+      return { ok: true, client: mapDocToGerenciaClient(docMatch.id, docMatch.data()) };
     }
   }
 
-  // 2. Si no se encontró y hay número de cliente (ej. 311)
-  if (!resolvedId && qNumClean && /^\d+$/.test(qNumClean)) {
-    const numSnap = await db.collection('clientes').where('numero_cliente', '==', qNumClean).limit(1).get();
-    if (!numSnap.empty) {
-      const cd = numSnap.docs[0].data();
-      resolvedId = numSnap.docs[0].id;
-      resolvedName = `${cd.nombre || ''} ${cd.apellido || ''}`.trim() || resolvedName;
-      resolvedPhone = cd.telefono || resolvedPhone || '';
-      resolvedEmail = cd.correo || cd.email || '';
-      resolvedNum = String(cd.numero_cliente ?? cd.numeroCliente ?? '');
-      resolvedNotas = cd.notas || cd.nota || '';
-      exentoAnticipo = Boolean(cd.exento_anticipo === true && (Number(cd.faltas_desde_exencion) || 0) < 2);
-      citasNoAsistidas = Number(cd.citas_no_asistidas) || 0;
-      citasAsistidas = Number(cd.citas_asistidas) || 0;
-      fueEncontrado = true;
+  if (rawName) {
+    const candidates = await searchClientCandidatesByName(db, rawName);
+    if (candidates.length === 0) {
+      return {
+        ok: false,
+        errorMensaje: `No encontré ningún cliente llamado **${rawName}** en la base de datos.`,
+      };
     }
-  }
-
-  // 3. Si no se encontró por índice directo, escanear la base de clientes (búsqueda inteligente)
-  if (!resolvedId && (cleanPhone.length >= 7 || rawQuery || qNumClean)) {
-    const qNorm = normalizeName(rawQuery);
-    const snap = await db.collection('clientes').get();
-    let bestDoc: any = null;
-    let highestScore = 0;
-
-    snap.forEach((d: any) => {
-      const cd = d.data();
-      if (cd.activo === false) return;
-
-      const cFullName = `${cd.nombre || ''} ${cd.apellido || ''}`.trim();
-      const cFullNameNorm = normalizeName(cFullName);
-      const cDigits = String(cd.telefono || '').replace(/\D/g, '');
-      const cNum = String(cd.numero_cliente ?? cd.numeroCliente ?? '').trim();
-
-      let score = 0;
-
-      // Coincidencia por teléfono
-      if (cleanPhone.length >= 7 && cDigits.length >= 7) {
-        if (cDigits === cleanPhone || cDigits.slice(-10) === cleanPhone.slice(-10)) score += 100;
-        else if (cDigits.endsWith(cleanPhone) || cleanPhone.endsWith(cDigits)) score += 90;
-        else if (cDigits.includes(cleanPhone) || cleanPhone.includes(cDigits)) score += 70;
-      }
-
-      // Coincidencia por número de cliente
-      if (qNumClean && cNum === qNumClean) {
-        score += 95;
-      }
-
-      // Coincidencia por nombre completo o tokens
-      if (qNorm && cFullNameNorm) {
-        if (cFullNameNorm === qNorm) {
-          score += 100;
-        } else if (cFullNameNorm.includes(qNorm)) {
-          score += 80;
-        } else {
-          const tokens = qNorm.split(/\s+/).filter((t: string) => t.length > 1);
-          if (tokens.length > 0 && tokens.every((t: string) => cFullNameNorm.includes(t))) {
-            score += 75;
-          } else {
-            // Coincidencia difusa (tolerancia a errores ortográficos o transposición de letras ej. Zuridasai vs Zurisadai)
-            const sim = stringSimilarity(qNorm, cFullNameNorm);
-            if (sim >= 0.85) {
-              score += Math.round(sim * 85);
-            } else if (tokens.length >= 2) {
-              const cTokens = cFullNameNorm.split(/\s+/).filter((t: string) => t.length > 1);
-              const matchesAnyExact = tokens.some((t: string) => cTokens.includes(t));
-              if (matchesAnyExact) {
-                const maxTokenSim = Math.max(
-                  ...tokens.map((t: string) => Math.max(...cTokens.map((ct: string) => stringSimilarity(t, ct))))
-                );
-                if (maxTokenSim >= 0.75 || sim >= 0.75) {
-                  score += 72;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      if (score > highestScore && score >= 70) {
-        highestScore = score;
-        bestDoc = { id: d.id, ...cd, fullName: cFullName };
-      }
-    });
-
-    if (bestDoc) {
-      resolvedId = bestDoc.id;
-      resolvedName = bestDoc.fullName || resolvedName;
-      resolvedPhone = bestDoc.telefono || resolvedPhone || '';
-      resolvedEmail = bestDoc.correo || bestDoc.email || '';
-      resolvedNum = String(bestDoc.numero_cliente ?? bestDoc.numeroCliente ?? '');
-      resolvedNotas = bestDoc.notas || bestDoc.nota || '';
-      exentoAnticipo = Boolean(bestDoc.exento_anticipo === true && (Number(bestDoc.faltas_desde_exencion) || 0) < 2);
-      citasNoAsistidas = Number(bestDoc.citas_no_asistidas) || 0;
-      citasAsistidas = Number(bestDoc.citas_asistidas) || 0;
-      fueEncontrado = true;
+    if (candidates.length > 1) {
+      const listTxt = candidates
+        .slice(0, 5)
+        .map((c) => `• **${c.nombre}** (#${c.numeroCliente || 'S/N'}) — Cel: ${c.telefono || 'Sin registrar'}`)
+        .join('\n');
+      return {
+        ok: false,
+        errorMensaje: `Encontré **${candidates.length} clientes** con ese nombre:\n${listTxt}\nPor favor indícame su **número de celular** o **# de cliente** para no equivocarme de persona.`,
+      };
     }
-  }
-
-  // 4. Si después de buscar no existe ningún registro previo, crear nuevo cliente
-  if (!resolvedId) {
-    let firstName = 'Cliente';
-    let lastName = '';
-    if (resolvedName) {
-      const parts = resolvedName.split(/\s+/);
-      firstName = parts[0] || 'Cliente';
-      lastName = parts.slice(1).join(' ') || '';
-    } else if (cleanPhone) {
-      firstName = 'Cliente';
-      lastName = `Tel ${cleanPhone.slice(-4)}`;
-    }
-
-    const newDoc = await db.collection('clientes').add({
-      nombre: firstName,
-      apellido: lastName,
-      telefono: resolvedPhone || '',
-      correo: resolvedEmail || '',
-      origen: 'agenda_janet',
-      creado_en: Timestamp.now(),
-      activo: true,
-      numero_cliente: String(Date.now()).slice(-4),
-    });
-    resolvedId = newDoc.id;
-    resolvedName = `${firstName} ${lastName}`.trim();
-    resolvedNum = String(Date.now()).slice(-4);
-    fueEncontrado = false;
+    return { ok: true, client: candidates[0] };
   }
 
   return {
-    id: resolvedId,
-    nombre: resolvedName,
-    telefono: resolvedPhone,
-    correo: resolvedEmail,
-    numeroCliente: resolvedNum,
-    notas: resolvedNotas,
-    fueEncontrado,
-    exentoAnticipo,
-    citasNoAsistidas,
-    citasAsistidas,
+    ok: false,
+    errorMensaje: 'Por favor proporciona el nombre y celular (10 dígitos) o el # de cliente.',
   };
 }
+
+// ============================================================================
+// 2.0 REGISTRAR CLIENTE NUEVO EN LA BASE DE DATOS OFICIAL
+// ============================================================================
+export const registrarClienteSucursalTool = ai.defineTool(
+  {
+    name: 'registrar_cliente_sucursal',
+    description:
+      'Registra formalmente a un CLIENTE NUEVO en la base de datos oficial de VATOS ALFA (colección clientes) con su nombre, apellido, celular a 10 dígitos y número de cliente consecutivo oficial. Verifica primero que el celular no pertenezca ya a otro cliente para impedir duplicados. Opcionalmente puede vincular ese cliente recién creado a una cita existente si se requiere corregir el titular de una reserva.',
+    inputSchema: z.object({
+      nombreCompleto: z
+        .string()
+        .describe('Nombre y apellido del cliente nuevo (ej. "Marcos Alvarez").'),
+      telefonoCliente: z
+        .string()
+        .describe('Número de celular del cliente nuevo a 10 dígitos (ej. "2292545850"). Obligatorio para no confundir homónimos.'),
+      correoCliente: z
+        .string()
+        .optional()
+        .describe('Correo electrónico opcional del cliente.'),
+      notas: z
+        .string()
+        .optional()
+        .describe('Notas opcionales de preferencias o referencia del cliente.'),
+      vincularAReservaId: z
+        .string()
+        .optional()
+        .describe('Opcional: ID de una reserva existente si la administración pidió reasignar esa cita a este cliente nuevo recién creado.'),
+      quienSolicita: z
+        .string()
+        .optional()
+        .describe('Nombre de quien solicita dar de alta al cliente.'),
+    }),
+  },
+  async ({ nombreCompleto, telefonoCliente, correoCliente, notas, vincularAReservaId, quienSolicita }) => {
+    const caller = getCallerInfo(quienSolicita);
+    const db = getDb();
+
+    const cleanName = String(nombreCompleto || '').trim();
+    const digits = String(telefonoCliente || '').replace(/\D/g, '');
+    const last10 = digits.slice(-10);
+
+    if (cleanName.length < 2) {
+      return {
+        ok: false,
+        mensaje: 'Necesito el **nombre y apellido** del cliente para poder agregarlo a la base de datos.',
+      };
+    }
+
+    if (last10.length !== 10) {
+      return {
+        ok: false,
+        mensaje: `Para dar de alta a **${cleanName}** como cliente nuevo necesito su **número de celular válido a 10 dígitos** (recibí "${telefonoCliente || ''}").`,
+      };
+    }
+
+    const existingByPhone = await findClientByExactPhone10(db, last10);
+    if (existingByPhone) {
+      return {
+        ok: false,
+        yaExistePorCelular: true,
+        clienteExistente: existingByPhone,
+        mensaje: `El celular **${last10}** ya está registrado en la base de datos a nombre de **${existingByPhone.nombre}** (Cliente #${existingByPhone.numeroCliente || 'S/N'}). Por regla del sistema no se duplican teléfonos; ¿deseas usar ese registro existente o verificar el número?`,
+      };
+    }
+
+    const created = await createNewClientOfficialForGerencia(db, {
+      nombreCompleto: cleanName,
+      telefono: last10,
+      correo: correoCliente,
+      notas,
+      caller,
+    });
+
+    let reservaVinculadaMsg = '';
+    if (vincularAReservaId && vincularAReservaId.trim()) {
+      const resRef = db.collection('reservas').doc(vincularAReservaId.trim());
+      const resSnap = await resRef.get();
+      if (resSnap.exists) {
+        await resRef.update({
+          cliente_id: created.client.id,
+          cliente_nombre: created.client.nombre,
+          cliente_telefono: created.client.telefono,
+          cliente_email: created.client.correo || '',
+          customer: {
+            id: created.client.id,
+            nombre: created.client.nombre,
+            telefono: created.client.telefono,
+            correo: created.client.correo || '',
+          },
+        });
+        reservaVinculadaMsg = ` Además, actualicé la cita para que quede vinculada directamente a este nuevo perfil.`;
+      }
+    }
+
+    return {
+      ok: true,
+      clienteId: created.client.id,
+      nombre: created.client.nombre,
+      telefono: created.client.telefono,
+      numeroCliente: created.client.numeroCliente,
+      mensaje: `¡Listo! Ya agregué a **${created.client.nombre}** como cliente nuevo en la base de datos (**Cliente #${created.client.numeroCliente}**, Celular: **${created.client.telefono}**).${reservaVinculadaMsg}`,
+    };
+  }
+);
 
 // ============================================================================
 // 2. BUSCAR CLIENTES EN LA BASE DE DATOS (POR CELULAR, NOMBRE, # CLIENTE, EMAIL)
@@ -928,24 +1136,46 @@ export const agendarCitaSucursalTool = ai.defineTool(
   {
     name: 'agendar_cita_sucursal',
     description:
-      'Agenda o crea una cita directamente en la cuadrícula de la agenda de VATOS ALFA a solicitud de la Administración (Beatriz o Administrador General). Valida la disponibilidad del barbero, asocia o busca automáticamente al cliente por nombre, celular o número de cliente, asocia el servicio y registra la reserva en tiempo real.',
+      'Agenda o crea una cita directamente en la cuadrícula de la agenda de VATOS ALFA a solicitud de la Administración (Beatriz o Administrador General). Verifica estrictamente el número de celular (10 dígitos) para NUNCA confundir clientes que se llamen igual (homónimos). Si el cliente es nuevo y aún no existe en la base de datos, detiene el registro, avisa que no existe y solicita confirmación antes de agregarlo y agendarle (con confirmarRegistroClienteNuevo: true).',
     inputSchema: z.object({
       nombreCliente: z
         .string()
         .optional()
         .describe(
-          'Nombre del cliente si se conoce. Si se omite, el sistema lo buscará automáticamente por telefonoCliente o numeroCliente en la base de datos.'
+          'Nombre y apellido del cliente si se conoce. Si se omite, el sistema lo buscará por telefonoCliente o numeroCliente.'
         ),
       telefonoCliente: z
         .string()
         .optional()
         .describe(
-          'Teléfono o celular de contacto del cliente a 10 dígitos (ej. "4428259334"). Si se proporciona sin nombre, el sistema busca automáticamente al cliente en la base de datos.'
+          'Teléfono o celular del cliente a 10 dígitos (ej. "2292545850"). SIEMPRE pásalo cuando la administración lo dicte para verificar identidad exacta y nunca cruzar clientes que se llamen igual.'
         ),
       numeroCliente: z
         .string()
         .optional()
-        .describe('Número de cliente en la base de datos (ej. "311").'),
+        .describe('Número consecutivo de cliente en la base de datos si se indicó explícitamente (ej. "617").'),
+      clienteIdConfirmado: z
+        .string()
+        .optional()
+        .describe(
+          'Opcional: ID exacto del documento en clientes únicamente cuando la administración YA confirmó en el turno anterior cuál de los clientes existentes registrados es.'
+        ),
+      confirmarRegistroClienteNuevo: z
+        .boolean()
+        .optional()
+        .describe(
+          'IMPORTANTE: Ponlo en true ÚNICAMENTE después de haberle avisado a la administración que el cliente no existe en la base de datos y que ella te haya confirmado que sí desea agregarlo y agendarle. En la primera solicitud déjalo en false o sin definir.'
+        ),
+      confirmarClienteConOtroNombre: z
+        .boolean()
+        .optional()
+        .describe(
+          'Ponlo en true únicamente si el celular ya pertenecía a otro nombre en la base y la administración confirmó expresamente agendar a ese titular.'
+        ),
+      correoCliente: z
+        .string()
+        .optional()
+        .describe('Correo electrónico opcional si el cliente es nuevo y se proporcionó.'),
       quienSolicita: z
         .string()
         .optional()
@@ -984,6 +1214,10 @@ export const agendarCitaSucursalTool = ai.defineTool(
     nombreCliente,
     telefonoCliente,
     numeroCliente,
+    clienteIdConfirmado,
+    confirmarRegistroClienteNuevo,
+    confirmarClienteConOtroNombre,
+    correoCliente,
     quienSolicita,
     barberoNombre,
     fecha,
@@ -1027,129 +1261,335 @@ export const agendarCitaSucursalTool = ai.defineTool(
     const barberDisplayName = prof.publicName || prof.name || 'Barbero';
     const defaultLocalId = prof.local_id || prof.localId || 'rkbEgvwP67JliXQ1Qeyj';
 
-    // 2. Resolver o registrar cliente
-    const client = await resolveOrCreateClientForGerencia(
-      db,
-      nombreCliente,
-      telefonoCliente,
-      numeroCliente
-    );
+    // Helper local para calcular servicio y validar disponibilidad del barbero antes de crear clientes o citas
+    const buildServiceAndValidateSlot = async (clientNotes?: string) => {
+      const rawServStr = (servicioNombre && servicioNombre.trim()) ? servicioNombre.trim() : 'Corte de cabello';
+      const serviceParts = rawServStr
+        .split(/,|(?:\s+\+\s+)/)
+        .map((s) => s.trim())
+        .filter(Boolean);
 
-    // 3. Resolver servicio(s) y duración considerando la duración personalizada por barbero (durationPorProfesional) y notas de cliente
-    const rawServStr = (servicioNombre && servicioNombre.trim()) ? servicioNombre.trim() : 'Corte de cabello';
-    const serviceParts = rawServStr
-      .split(/,|(?:\s+\+\s+)/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+      const startMinsLocal = timeToMinutes(horaInicio);
+      let cursorMinsLocal = startMinsLocal;
+      let totalDurationLocal = 0;
+      let totalPriceLocal = 0;
+      const serviceNamesArrLocal: string[] = [];
+      const serviceIdsArrLocal: string[] = [];
+      const combinedItemsLocal: any[] = [];
 
-    const startMins = timeToMinutes(horaInicio);
-    let cursorMins = startMins;
-    let totalDuration = 0;
-    let totalPrice = 0;
-    const serviceNamesArr: string[] = [];
-    const serviceIdsArr: string[] = [];
-    const combinedItems: any[] = [];
+      for (const part of serviceParts) {
+        const resolved = await resolveServiceForGerencia(
+          db,
+          part,
+          prof.id,
+          clientNotes,
+          barberDisplayName
+        );
+        const itemStart = minutesToTime(cursorMinsLocal);
+        const itemEnd = minutesToTime(cursorMinsLocal + resolved.duration);
+        cursorMinsLocal += resolved.duration;
 
-    for (const part of serviceParts) {
-      const resolved = await resolveServiceForGerencia(
+        totalDurationLocal += resolved.duration;
+        totalPriceLocal += resolved.price;
+        serviceNamesArrLocal.push(resolved.name);
+        serviceIdsArrLocal.push(resolved.id);
+
+        combinedItemsLocal.push({
+          id: resolved.id,
+          nombre: resolved.name,
+          servicio: resolved.name,
+          tipo: 'servicio',
+          barbero_id: prof.id,
+          precio: resolved.price,
+          duracion: resolved.duration,
+          cantidad: 1,
+          professional_lock: true,
+          hora_inicio: itemStart,
+          hora_fin: itemEnd,
+        });
+      }
+
+      const builtService = {
+        name: serviceNamesArrLocal.join(', '),
+        duration: totalDurationLocal || 40,
+        price: totalPriceLocal || 140,
+        serviceIds: serviceIdsArrLocal,
+        items: combinedItemsLocal,
+      };
+      const endMinsLocal = startMinsLocal + builtService.duration;
+      const horaFinLocal = minutesToTime(endMinsLocal);
+
+      const barberSchedule = await getBarberScheduleForDay({
         db,
-        part,
-        prof.id,
-        client?.notas,
-        barberDisplayName
-      );
-      const itemStart = minutesToTime(cursorMins);
-      const itemEnd = minutesToTime(cursorMins + resolved.duration);
-      cursorMins += resolved.duration;
-
-      totalDuration += resolved.duration;
-      totalPrice += resolved.price;
-      serviceNamesArr.push(resolved.name);
-      serviceIdsArr.push(resolved.id);
-
-      combinedItems.push({
-        id: resolved.id,
-        nombre: resolved.name,
-        servicio: resolved.name,
-        tipo: 'servicio',
-        barbero_id: prof.id,
-        precio: resolved.price,
-        duracion: resolved.duration,
-        cantidad: 1,
-        professional_lock: true,
-        hora_inicio: itemStart,
-        hora_fin: itemEnd,
+        barber: prof,
+        dateStr: targetDate,
+        localId: defaultLocalId,
       });
-    }
 
-    const service = {
-      name: serviceNamesArr.join(', '),
-      duration: totalDuration || 40,
-      price: totalPrice || 140,
-      serviceIds: serviceIdsArr,
-      items: combinedItems,
+      if (!forzarSobrecupo) {
+        if (!barberSchedule.isWorkingDay) {
+          return {
+            slotOk: false as const,
+            errorPayload: {
+              ok: false,
+              diaNoLaboral: true,
+              mensaje: `**${barberDisplayName}** no labora los ${barberSchedule.diaSemana}s (figura como "Día libre" en la agenda). ¿Deseas agendarlo con otro barbero disponible hoy o que le habilite un horario especial?`,
+            },
+          };
+        }
+
+        const shiftStartM = timeToMinutes(barberSchedule.workingHours?.start || '10:00');
+        const shiftEndM = timeToMinutes(barberSchedule.workingHours?.end || '21:00');
+
+        const hasSpecialOpening = barberSchedule.specialAvailableHours.some(
+          (sp) => timeToMinutes(sp.hora_inicio) <= startMinsLocal && timeToMinutes(sp.hora_fin) >= endMinsLocal
+        );
+
+        if (!hasSpecialOpening && (startMinsLocal < shiftStartM || endMinsLocal > shiftEndM)) {
+          return {
+            slotOk: false as const,
+            errorPayload: {
+              ok: false,
+              fueraDeTurno: true,
+              mensaje: `El horario solicitado (${horaInicio} a ${horaFinLocal}) queda fuera del turno laboral de **${barberDisplayName}** (su horario hoy es de ${barberSchedule.workingHours?.start} a ${barberSchedule.workingHours?.end}). Si deseas agendarlo fuera de turno, pídemelo explícitamente indicando forzar cita o habilitar horario especial.`,
+            },
+          };
+        }
+
+        const bloqConflict = barberSchedule.existingBlocks.find(
+          (blk) => blk.type !== 'available' && horaInicio < blk.hora_fin && horaFinLocal > blk.hora_inicio
+        );
+        if (bloqConflict) {
+          return {
+            slotOk: false as const,
+            errorPayload: {
+              ok: false,
+              conflictoBloqueo: true,
+              mensaje: `No se puede agendar a las ${horaInicio} porque **${barberDisplayName}** tiene un bloqueo registrado en la agenda de **${bloqConflict.hora_inicio} a ${bloqConflict.hora_fin}** (motivo: "${bloqConflict.motivo}").`,
+            },
+          };
+        }
+
+        const resConflict = barberSchedule.activeReservations.find(
+          (r) => horaInicio < r.hora_fin && horaFinLocal > r.hora_inicio
+        );
+        if (resConflict) {
+          return {
+            slotOk: false as const,
+            errorPayload: {
+              ok: false,
+              conflictoCita: true,
+              mensaje: `A esa hora (${horaInicio} a ${horaFinLocal}) **${barberDisplayName}** ya tiene una cita agendada con **${resConflict.cliente}** de **${resConflict.hora_inicio} a ${resConflict.hora_fin}** (${resConflict.servicio}). ¿Deseas buscar el horario libre más cercano o agendar con otro barbero?`,
+            },
+          };
+        }
+      }
+
+      return {
+        slotOk: true as const,
+        service: builtService,
+        startMins: startMinsLocal,
+        horaFin: horaFinLocal,
+      };
     };
-    const endMins = startMins + service.duration;
-    const horaFin = minutesToTime(endMins);
 
-    // 4. Validar disponibilidad del barbero en la agenda
-    const barberSchedule = await getBarberScheduleForDay({
-      db,
-      barber: prof,
-      dateStr: targetDate,
-      localId: defaultLocalId,
-    });
+    // 2. RESOLUCIÓN ESTRICTA DE CLIENTE CON COMPARACIÓN OBLIGATORIA DE CELULAR (ANTI-HOMÓNIMOS)
+    const rawName = String(nombreCliente || '').trim();
+    const rawPhoneDigits = String(telefonoCliente || '').replace(/\D/g, '');
+    const has10DigitPhone = rawPhoneDigits.length >= 10;
+    const phoneLast10 = has10DigitPhone ? rawPhoneDigits.slice(-10) : '';
+    const cleanNumCliente = String(numeroCliente || '').replace(/^cliente\s*#?|^#/i, '').trim();
 
-    if (!forzarSobrecupo) {
-      // Validar si labora ese día
-      if (!barberSchedule.isWorkingDay) {
-        return {
-          ok: false,
-          diaNoLaboral: true,
-          mensaje: `**${barberDisplayName}** no labora los ${barberSchedule.diaSemana}s (figura como "Día libre" en la agenda). ¿Deseas agendarlo con otro barbero disponible hoy o que le habilite un horario especial?`,
-        };
-      }
+    let verifiedClient: ResolvedGerenciaClient | null = null;
+    let clientWasNewlyRegistered = false;
 
-      // Validar si la hora cae dentro de su turno habitual o horario especial
-      const shiftStartM = timeToMinutes(barberSchedule.workingHours?.start || '10:00');
-      const shiftEndM = timeToMinutes(barberSchedule.workingHours?.end || '21:00');
-
-      const hasSpecialOpening = barberSchedule.specialAvailableHours.some(
-        (sp) => timeToMinutes(sp.hora_inicio) <= startMins && timeToMinutes(sp.hora_fin) >= endMins
-      );
-
-      if (!hasSpecialOpening && (startMins < shiftStartM || endMins > shiftEndM)) {
-        return {
-          ok: false,
-          fueraDeTurno: true,
-          mensaje: `El horario solicitado (${horaInicio} a ${horaFin}) queda fuera del turno laboral de **${barberDisplayName}** (su horario hoy es de ${barberSchedule.workingHours?.start} a ${barberSchedule.workingHours?.end}). Si deseas agendarlo fuera de turno, pídemelo explícitamente indicando forzar cita o habilitar horario especial.`,
-        };
-      }
-
-      // Validar conflicto con descansos o bloqueos registrados
-      const bloqConflict = barberSchedule.existingBlocks.find(
-        (blk) => blk.type !== 'available' && horaInicio < blk.hora_fin && horaFin > blk.hora_inicio
-      );
-      if (bloqConflict) {
-        return {
-          ok: false,
-          conflictoBloqueo: true,
-          mensaje: `No se puede agendar a las ${horaInicio} porque **${barberDisplayName}** tiene un bloqueo registrado en la agenda de **${bloqConflict.hora_inicio} a ${bloqConflict.hora_fin}** (motivo: "${bloqConflict.motivo}").`,
-        };
-      }
-
-      // Validar conflicto con citas activas
-      const resConflict = barberSchedule.activeReservations.find(
-        (r) => horaInicio < r.hora_fin && horaFin > r.hora_inicio
-      );
-      if (resConflict) {
-        return {
-          ok: false,
-          conflictoCita: true,
-          mensaje: `A esa hora (${horaInicio} a ${horaFin}) **${barberDisplayName}** ya tiene una cita agendada con **${resConflict.cliente}** de **${resConflict.hora_inicio} a ${resConflict.hora_fin}** (${resConflict.servicio}). ¿Deseas buscar el horario libre más cercano o agendar con otro barbero?`,
-        };
+    // 2A. Si la administración ya confirmó un cliente específico por ID
+    if (clienteIdConfirmado && clienteIdConfirmado.trim()) {
+      const cDoc = await db.collection('clientes').doc(clienteIdConfirmado.trim()).get();
+      if (cDoc.exists) {
+        const mapped = mapDocToGerenciaClient(cDoc.id, cDoc.data());
+        const storedDigits = mapped.telefono.replace(/\D/g, '');
+        if (
+          has10DigitPhone &&
+          storedDigits.length >= 10 &&
+          storedDigits.slice(-10) !== phoneLast10 &&
+          !confirmarClienteConOtroNombre
+        ) {
+          return {
+            ok: false,
+            conflictoTelefonoHomomino: true,
+            mensaje: `El cliente **${mapped.nombre}** (#${mapped.numeroCliente || 'S/N'}) tiene registrado el celular **${mapped.telefono}**, que es distinto al número **${phoneLast10}** que me indicaste. ¿Se trata de un **cliente nuevo** con el número **${phoneLast10}** para agregarlo por separado?`,
+          };
+        }
+        verifiedClient = mapped;
       }
     }
+
+    // 2B. Si se indicó explícitamente # de cliente (ej. #617)
+    if (!verifiedClient && cleanNumCliente && /^\d+$/.test(cleanNumCliente)) {
+      const [sSnap, nSnap] = await Promise.all([
+        db.collection('clientes').where('numero_cliente', '==', cleanNumCliente).limit(1).get(),
+        db.collection('clientes').where('numero_cliente', '==', Number(cleanNumCliente)).limit(1).get(),
+      ]);
+      const numDoc = !sSnap.empty ? sSnap.docs[0] : (!nSnap.empty ? nSnap.docs[0] : null);
+      if (numDoc) {
+        const mapped = mapDocToGerenciaClient(numDoc.id, numDoc.data());
+        const storedDigits = mapped.telefono.replace(/\D/g, '');
+        if (
+          has10DigitPhone &&
+          storedDigits.length >= 10 &&
+          storedDigits.slice(-10) !== phoneLast10 &&
+          !confirmarClienteConOtroNombre
+        ) {
+          return {
+            ok: false,
+            conflictoTelefonoHomomino: true,
+            mensaje: `El **Cliente #${cleanNumCliente} (${mapped.nombre})** tiene registrado el celular **${mapped.telefono}**, distinto a **${phoneLast10}**. ¿Es un cliente nuevo independiente que deseas agregar con el celular **${phoneLast10}**?`,
+          };
+        }
+        verifiedClient = mapped;
+      }
+    }
+
+    // 2C. Si se proporcionó número de celular (10 dígitos): EL CELULAR MANDA
+    if (!verifiedClient && has10DigitPhone) {
+      const existingByPhone = await findClientByExactPhone10(db, phoneLast10);
+
+      if (existingByPhone) {
+        // El celular SÍ existe: verificar que el nombre dictado (si lo hubo) no sea de otra persona distinta
+        if (rawName && !areClientNamesCompatible(rawName, existingByPhone.nombre) && !confirmarClienteConOtroNombre) {
+          return {
+            ok: false,
+            conflictoTelefonoOtroTitular: true,
+            clienteRegistradoEnEseNumero: existingByPhone,
+            mensaje: `El número de celular **${phoneLast10}** ya está registrado en la base de datos a nombre de **${existingByPhone.nombre}** (Cliente #${existingByPhone.numeroCliente || 'S/N'}), no de "${rawName}". ¿Deseas agendar la cita a nombre de **${existingByPhone.nombre}**, o prefieres verificar el número de celular?`,
+          };
+        }
+        verifiedClient = existingByPhone;
+      } else {
+        // EL CELULAR NO EXISTE EN LA BASE DE DATOS -> ES UN CLIENTE NUEVO
+        // NUNCA asignar a otro cliente que se llame igual con distinto celular.
+        const preCheck = await buildServiceAndValidateSlot(undefined);
+        if (!preCheck.slotOk) {
+          return preCheck.errorPayload;
+        }
+
+        if (!rawName || rawName.length < 2) {
+          return {
+            ok: false,
+            clienteNoExisteFaltaNombre: true,
+            telefonoConsultado: phoneLast10,
+            horarioVerificadoDisponible: true,
+            mensaje: `No existe ningún cliente registrado con el celular **${phoneLast10}** en la base de datos. El horario de **${horaInicio} a ${preCheck.horaFin}** con **${barberDisplayName}** sí está libre. ¿Quieres agregarlo como **cliente nuevo**? Indícame su **nombre y apellido** para darlo de alta y agendarle la cita.`,
+          };
+        }
+
+        // Revisar informativamente si existen homónimos con otro teléfono para dejar claro que NO los cruzamos
+        const homonyms = await searchClientCandidatesByName(db, rawName);
+        const homonymNote =
+          homonyms.length > 0
+            ? ` *(Nota: en la base existe otro cliente llamado **${homonyms[0].nombre}** #${homonyms[0].numeroCliente || 'S/N'} con el celular **${homonyms[0].telefono || 'S/N'}**; como el número no coincide, no los mezclé).*`
+            : '';
+
+        const formattedNewName = formatPersonTitleCase(rawName).fullName;
+
+        if (!confirmarRegistroClienteNuevo) {
+          return {
+            ok: false,
+            requiereConfirmarAltaClienteNuevo: true,
+            clienteNuevoPropuesto: {
+              nombre: formattedNewName,
+              telefono: phoneLast10,
+            },
+            citaListaParaAgendar: {
+              barbero: barberDisplayName,
+              fecha: targetDate,
+              horario: `${horaInicio} a ${preCheck.horaFin}`,
+              servicio: preCheck.service.name,
+              precio: preCheck.service.price,
+            },
+            mensaje: `El cliente **${formattedNewName}** con celular **${phoneLast10}** aún no existe en la base de datos.${homonymNote}\n\nEl horario del **${targetDate}** de **${horaInicio} a ${preCheck.horaFin}** con **${barberDisplayName}** (${preCheck.service.name}, $${preCheck.service.price.toFixed(2)} MXN) **sí está disponible**.\n\n¿Quieres que agregue a **${formattedNewName} (${phoneLast10})** como cliente nuevo y le agende la cita?`,
+          };
+        }
+
+        // La administración YA confirmó agregar al cliente nuevo -> crear en clientes con # consecutivo oficial
+        const created = await createNewClientOfficialForGerencia(db, {
+          nombreCompleto: formattedNewName,
+          telefono: phoneLast10,
+          correo: correoCliente,
+          caller,
+        });
+        verifiedClient = created.client;
+        clientWasNewlyRegistered = !created.alreadyExisted;
+      }
+    }
+
+    // 2D. Si NO se dio celular de 10 dígitos ni # de cliente ni ID confirmado (solo se dio nombre o celular incompleto)
+    if (!verifiedClient) {
+      if (rawPhoneDigits.length > 0 && rawPhoneDigits.length < 10) {
+        return {
+          ok: false,
+          telefonoIncompleto: true,
+          mensaje: `El número de celular proporcionado (**${telefonoCliente}**) tiene ${rawPhoneDigits.length} dígitos. Por favor confírmame los **10 dígitos completos** para verificar al cliente o darlo de alta sin errores.`,
+        };
+      }
+
+      if (!rawName) {
+        return {
+          ok: false,
+          faltanDatosCliente: true,
+          mensaje: 'Por favor indícame el **nombre y número de celular a 10 dígitos** del cliente para verificarlo en la base de datos antes de agendar.',
+        };
+      }
+
+      const preCheck = await buildServiceAndValidateSlot(undefined);
+      if (!preCheck.slotOk) {
+        return preCheck.errorPayload;
+      }
+
+      const candidates = await searchClientCandidatesByName(db, rawName);
+
+      if (candidates.length === 0) {
+        const formattedNewName = formatPersonTitleCase(rawName).fullName;
+        return {
+          ok: false,
+          clienteNoExisteFaltaTelefono: true,
+          nombreConsultado: formattedNewName,
+          horarioVerificadoDisponible: true,
+          mensaje: `El cliente **${formattedNewName}** no existe en la base de datos. El espacio de **${horaInicio} a ${preCheck.horaFin}** con **${barberDisplayName}** sí está disponible. ¿Quieres agregarlo como **cliente nuevo**? Compárteme su **número de celular a 10 dígitos** para registrarlo y agendarle la cita.`,
+        };
+      }
+
+      // Hay 1 o varios clientes con ese nombre, pero NO se dio celular para corroborar que no sea un homónimo
+      const topList = candidates
+        .slice(0, 5)
+        .map((c) => `• **${c.nombre}** (Cliente #${c.numeroCliente || 'S/N'}) — Celular: **${c.telefono || 'Sin registrar'}**`)
+        .join('\n');
+
+      return {
+        ok: false,
+        requiereConfirmarTelefonoHomomino: true,
+        coincidenciasEncontradas: candidates.slice(0, 5).map((c) => ({
+          clienteId: c.id,
+          nombre: c.nombre,
+          numeroCliente: c.numeroCliente,
+          telefono: c.telefono,
+        })),
+        mensaje:
+          candidates.length === 1
+            ? `En la base de datos encontré a:\n${topList}\n\nPara nunca agendarle por error a otra persona que se llame igual, ¿me confirmas si es este mismo cliente (Cel. **${candidates[0].telefono || 'S/N'}**), o si es un **cliente nuevo** compárteme su número de celular a 10 dígitos?`
+            : `Encontré **${candidates.length} clientes** que coinciden con "${rawName}" en la base de datos:\n${topList}\n\n¿Me confirmas su **número de celular** (o cuál de ellos es, o si es un cliente nuevo con otro número) para agendarle a la persona exacta?`,
+      };
+    }
+
+    const client = verifiedClient;
+
+    // 3 y 4. Resolver servicio(s) definitivos con notas del cliente verificado y validar disponibilidad del barbero
+    const slotValidation = await buildServiceAndValidateSlot(client.notas);
+    if (!slotValidation.slotOk) {
+      return slotValidation.errorPayload;
+    }
+    const { service, startMins, horaFin } = slotValidation;
 
     // 5. Evaluar Reglas de Anticipo (10:00 a 10:30 AM, >= $190.00 MXN, 2+ inasistencias, o cliente exento)
     const isOpeningSlot = startMins >= 600 && startMins <= 630;
@@ -1301,7 +1741,8 @@ export const agendarCitaSucursalTool = ai.defineTool(
       clienteId: client.id,
       telefono: client.telefono,
       numeroCliente: client.numeroCliente,
-      clienteIdentificadoPreviamente: client.fueEncontrado,
+      clienteNuevoRecienRegistrado: clientWasNewlyRegistered,
+      clienteIdentificadoPreviamente: !clientWasNewlyRegistered,
       barbero: barberDisplayName,
       fecha: targetDate,
       horario: `${horaInicio} a ${horaFin}`,
@@ -1312,7 +1753,7 @@ export const agendarCitaSucursalTool = ai.defineTool(
       montoAnticipoRequerido: finalRequiresDeposit ? expectedDeposit : 0,
       motivoAnticipo: finalRequiresDeposit ? depositReason : null,
       exentoAnticipo: finalExentoAnticipo,
-      mensaje: `¡Listo! La cita de **${client.nombre}** ya quedó puesta en la agenda:\n\n• **Cliente:** ${client.nombre}${client.numeroCliente ? ` (Cliente #${client.numeroCliente})` : ''}${client.telefono ? ` - Celular: ${client.telefono}` : ''}\n• **Barbero:** ${barberDisplayName}\n• **Fecha:** ${targetDate}\n• **Horario:** ${horaInicio} a ${horaFin} (${service.duration} min)\n• **Servicio:** ${service.name}\n• **Total cita:** $${service.price.toFixed(2)} MXN${avisoAnticipo}`,
+      mensaje: `¡Listo!${clientWasNewlyRegistered ? ` Primero di de alta a **${client.nombre}** como **cliente nuevo** (#${client.numeroCliente}, Cel: ${client.telefono}) y enseguida agendé su cita:` : ` La cita de **${client.nombre}** ya quedó puesta en la agenda:`}\n\n• **Cliente:** ${client.nombre}${client.numeroCliente ? ` (Cliente #${client.numeroCliente})` : ''}${client.telefono ? ` - Celular: ${client.telefono}` : ''}\n• **Barbero:** ${barberDisplayName}\n• **Fecha:** ${targetDate}\n• **Horario:** ${horaInicio} a ${horaFin} (${service.duration} min)\n• **Servicio:** ${service.name}\n• **Total cita:** $${service.price.toFixed(2)} MXN${avisoAnticipo}`,
     };
   }
 );
@@ -4996,19 +5437,20 @@ export const gestionarExencionYCodigosAnticipoSucursalTool = ai.defineTool(
     }
 
     // ACCIÓN 3: CONFIGURAR CLIENTE COMO EXENTO PERMANENTE EN LA BASE DE DATOS DE CLIENTES
-    const client = await resolveOrCreateClientForGerencia(
+    const strictRes = await resolveExistingClientStrictForGerencia(
       db,
       nombreCliente,
       telefonoCliente,
       numeroCliente
     );
 
-    if (!client.fueEncontrado) {
+    if (!strictRes.ok || !strictRes.client) {
       return {
         ok: false,
-        mensaje: `No encontré un cliente registrado con los datos proporcionados (${nombreCliente || telefonoCliente || numeroCliente || ''}). Por favor verifica su nombre o teléfono.`,
+        mensaje: strictRes.errorMensaje || `No encontré un cliente registrado con los datos proporcionados (${nombreCliente || telefonoCliente || numeroCliente || ''}). Por favor verifica su nombre o teléfono.`,
       };
     }
+    const client = strictRes.client;
 
     const shouldExempt = exentoPermanente !== false;
     const nowIso = new Date().toISOString();
@@ -5093,6 +5535,7 @@ export function getGerenciaAgentTools() {
   return [
     consultarOperacionDiaSucursalTool,
     buscarClienteSucursalTool,
+    registrarClienteSucursalTool,
     consultarDisponibilidadBarberosSucursalTool,
     agendarCitaSucursalTool,
     reagendarCitaSucursalTool,

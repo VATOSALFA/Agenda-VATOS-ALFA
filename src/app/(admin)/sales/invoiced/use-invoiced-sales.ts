@@ -64,8 +64,14 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
         return constraints;
     }, [activeFilters.dateRange]);
 
+    const hasDateRange = Boolean(activeFilters.dateRange?.from);
+
     // 2. Fetch Data
-    const { data: salesDataFromHook, loading: salesLoading } = useFirestoreQuery<Sale>('ventas', queryKey, ...salesQueryConstraints);
+    const { data: salesDataFromHook, loading: salesLoading } = useFirestoreQuery<Sale>(
+        hasDateRange ? 'ventas' : null,
+        queryKey,
+        ...salesQueryConstraints
+    );
     const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales');
     const { data: users, loading: usersLoading } = useFirestoreQuery<User>('usuarios');
 
@@ -183,7 +189,7 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
     }, [professionals, users]);
 
     const populatedSales = useMemo(() => {
-        if (!filteredSales || !clientMap.size || !sellerMap.size) return [];
+        if (!filteredSales) return [];
         return filteredSales.map(sale => ({
             ...sale,
             client: clientMap.get(sale.cliente_id),

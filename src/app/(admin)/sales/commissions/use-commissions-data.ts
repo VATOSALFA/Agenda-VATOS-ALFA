@@ -1,8 +1,8 @@
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import type { DateRange } from "react-day-picker";
 import { startOfDay, endOfDay, format } from "date-fns";
-import { where, Timestamp, doc, onSnapshot, collection, getDocs, getDoc, query } from "firebase/firestore";
+import { where, Timestamp, doc, onSnapshot, collection, getDocs, getDoc, query, documentId } from "firebase/firestore";
 import { useFirestoreQuery } from "@/hooks/use-firestore";
 import { db } from "@/lib/firebase-client";
 import type { Sale, CommissionRowData, ProfessionalCommissionSummary, Local, Profesional, Service, Product, Client } from "@/lib/types";
@@ -18,6 +18,7 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
     const [discountsAffectCommissions, setDiscountsAffectCommissions] = useState(true);
     const [commissionData, setCommissionData] = useState<CommissionRowData[]>([]);
     const [cashRetainedByProfMap, setCashRetainedByProfMap] = useState<Record<string, { name: string; amount: number }>>({});
+    const [isSyncing, setIsSyncing] = useState(false);
     const [isComputing, setIsComputing] = useState(true);
 
     // 1. Fetch Settings (Real-time listener)
@@ -32,12 +33,11 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
         return () => unsubscribe();
     }, []);
 
-    // 2. Fetch Raw Data
-    const { data: locales, loading: localesLoading } = useFirestoreQuery<Local>('locales', queryKey);
-    const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales', queryKey, where('active', '==', true));
-    const { data: services, loading: servicesLoading } = useFirestoreQuery<Service>('servicios', queryKey);
-    const { data: products, loading: productsLoading } = useFirestoreQuery<Product>('productos', queryKey);
-    const { data: clients, loading: clientsLoading } = useFirestoreQuery<Client>('clientes', queryKey);
+    // 2. Fetch Raw Data (Catálogos compartidos sin reiniciar listener en cada queryKey)
+    const { data: locales } = useFirestoreQuery<Local>('locales');
+    const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales', where('active', '==', true));
+    const { data: services, loading: servicesLoading } = useFirestoreQuery<Service>('servicios');
+    const { data: products, loading: productsLoading } = useFirestoreQuery<Product>('productos');
 
     const salesQueryConstraints = useMemo(() => {
         if (!activeFilters.dateRange?.from) return undefined;
@@ -51,18 +51,24 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
     }, [activeFilters.dateRange]);
 
     const { data: sales, loading: salesLoading } = useFirestoreQuery<Sale>(
-        'ventas',
+        salesQueryConstraints ? 'ventas' : null,
         salesQueryConstraints ? `sales-${JSON.stringify(activeFilters)}-${queryKey}` : undefined,
         ...(salesQueryConstraints || [])
     );
 
-    const dataLoading = salesLoading || professionalsLoading || servicesLoading || productsLoading || clientsLoading;
+    const dataLoading = salesLoading || professionalsLoading || servicesLoading || productsLoading;
 
     const [combinedSales, setCombinedSales] = useState<Sale[]>([]);
+
+    // 2.b Carga bajo demanda de clientes en lotes de 30 (evita descargar los 3,500+ clientes)
+    const fetchedClientIds = useRef<Set<string>>(new Set());
+    const [clientsMap, setClientsMap] = useState<Map<string, Client>>(() => new Map());
+    const [clientsLoading, setClientsLoading] = useState(false);
 
     useEffect(() => {
         if (dataLoading || !sales) {
             setCombinedSales([]);
+            setIsSyncing(false);
             return;
         }
 
@@ -70,14 +76,19 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
 
         const syncSales = async () => {
             if (!activeFilters.dateRange?.from) {
-                setCombinedSales(sales);
+                setCombinedSales([]);
+                setIsSyncing(false);
                 return;
             }
+
+            setIsSyncing(true);
 
             const startStr = format(startOfDay(activeFilters.dateRange.from), 'yyyy-MM-dd');
             const endStr = format(endOfDay(activeFilters.dateRange.to || activeFilters.dateRange.from), 'yyyy-MM-dd');
 
             const salesMap = new Map<string, Sale>();
+            const existingReservationIdsWithFinalSale = new Set<string>();
+
             sales.forEach(s => {
                 // Excluir intentos inconclusos de terminal en estado Pendiente
                 if (s.pago_estado === 'Pendiente' || (s.pago_estado as string) === 'pendiente') {
@@ -95,6 +106,9 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
                     return;
                 }
                 salesMap.set(s.id, s);
+                if (s.reservationId && s.tipo_venta !== 'extra_estacion') {
+                    existingReservationIdsWithFinalSale.add(s.reservationId);
+                }
             });
 
             try {
@@ -113,15 +127,24 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
                     const r = d.data();
                     if (r.estado !== 'Asiste') return;
                     if (activeFilters.local !== 'todos' && r.local_id !== activeFilters.local) return;
+                    if (activeFilters.professional && activeFilters.professional !== 'todos') {
+                        const matchesProf =
+                            r.barbero_id === activeFilters.professional ||
+                            (Array.isArray(r.items) && r.items.some((it: any) => it.barbero_id === activeFilters.professional));
+                        if (!matchesProf) return;
+                    }
+                    // Si la reserva ya tiene su venta final en el rango consultado, omitir búsquedas redundantes
+                    if (existingReservationIdsWithFinalSale.has(d.id)) {
+                        return;
+                    }
 
                     attendedResIds.push(d.id);
-                    if (r.deposit_payment_id) {
+                    if (r.deposit_payment_id && !salesMap.has(r.deposit_payment_id)) {
                         directSaleIds.add(r.deposit_payment_id);
                     }
-                    directSaleIds.add(d.id);
                 });
 
-                // 1. Fetch direct sale IDs if not already in salesMap
+                // 1. Fetch direct deposit sale IDs if not already in salesMap
                 const missingDirectIds = Array.from(directSaleIds).filter(id => !salesMap.has(id));
                 if (missingDirectIds.length > 0) {
                     const docSnaps = await Promise.all(
@@ -140,8 +163,7 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
                     });
                 }
 
-                // 2. Query sales by reservationId in chunks of 30 for all attended reservations
-                // This guarantees finding any deposit sale (e.g. deposit_ujT2... or Point terminal sales)
+                // 2. Query sales by reservationId in chunks of 30 only for attended reservations without a final sale in salesMap
                 if (attendedResIds.length > 0) {
                     const chunkSize = 30;
                     for (let i = 0; i < attendedResIds.length; i += chunkSize) {
@@ -172,10 +194,11 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
                 }
             } catch (err) {
                 console.error("Error fetching attended reservations for commissions report:", err);
-            }
-
-            if (!isCancelled) {
-                setCombinedSales(Array.from(salesMap.values()));
+            } finally {
+                if (!isCancelled) {
+                    setCombinedSales(Array.from(salesMap.values()));
+                    setIsSyncing(false);
+                }
             }
         };
 
@@ -184,11 +207,78 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
         return () => {
             isCancelled = true;
         };
-    }, [dataLoading, sales, activeFilters.dateRange, activeFilters.local]);
+    }, [dataLoading, sales, activeFilters.dateRange, activeFilters.local, activeFilters.professional]);
+
+    // 2.c Cargar únicamente clientes necesarios presentes en combinedSales sin cliente_nombre o aún no cacheados
+    useEffect(() => {
+        if (isSyncing || !combinedSales || combinedSales.length === 0) return;
+
+        const relevantSales = activeFilters.professional && activeFilters.professional !== 'todos'
+            ? combinedSales.filter(s =>
+                s.cobrado_por_barbero_id === activeFilters.professional ||
+                (Array.isArray(s.items) && s.items.some(it => it.barbero_id === activeFilters.professional))
+            )
+            : combinedSales;
+
+        const idsToFetch = Array.from(new Set(
+            relevantSales
+                .filter(s => s.cliente_id && (!s.cliente_nombre || !fetchedClientIds.current.has(s.cliente_id)))
+                .map(s => s.cliente_id)
+                .filter(id => !fetchedClientIds.current.has(id))
+        ));
+
+        if (idsToFetch.length === 0) return;
+
+        let isCancelled = false;
+        const fetchClients = async () => {
+            setClientsLoading(true);
+            try {
+                const chunks: string[][] = [];
+                for (let i = 0; i < idsToFetch.length; i += 30) {
+                    chunks.push(idsToFetch.slice(i, i + 30));
+                }
+
+                const results = await Promise.all(
+                    chunks.map(async (chunk) => {
+                        const q = query(collection(db, 'clientes'), where(documentId(), 'in', chunk));
+                        const snapshot = await getDocs(q);
+                        const found = new Map<string, Client>();
+                        snapshot.docs.forEach(d => {
+                            found.set(d.id, { id: d.id, ...d.data() } as Client);
+                        });
+                        chunk.forEach(id => fetchedClientIds.current.add(id));
+                        return found;
+                    })
+                );
+
+                if (!isCancelled) {
+                    setClientsMap(prev => {
+                        const next = new Map(prev);
+                        results.forEach(chunkMap => {
+                            chunkMap.forEach((client, id) => next.set(id, client));
+                        });
+                        return next;
+                    });
+                }
+            } catch (err) {
+                console.error("Error fetching clients in batches for commissions:", err);
+            } finally {
+                if (!isCancelled) {
+                    setClientsLoading(false);
+                }
+            }
+        };
+
+        fetchClients();
+
+        return () => {
+            isCancelled = true;
+        };
+    }, [combinedSales, isSyncing, activeFilters.professional]);
 
     // 3. Compute Commissions
     useEffect(() => {
-        if (dataLoading || !professionals || !services || !products || !clients) {
+        if (dataLoading || isSyncing || !professionals || !services || !products) {
             setCommissionData([]);
             setCashRetainedByProfMap({});
             setIsComputing(true);
@@ -198,7 +288,6 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
         const professionalMap = new Map(professionals.map(p => [p.id, p]));
         const serviceMap = new Map(services.map(s => [s.id, s]));
         const productMap = new Map(products.map(p => [p.id, p]));
-        const clientMap = new Map(clients.map(c => [c.id, c]));
 
         let filteredSales = combinedSales;
         if (activeFilters.local !== 'todos') {
@@ -237,8 +326,8 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
                 }
             }
 
-            const client = clientMap.get(sale.cliente_id);
-            const clientName = client ? `${client.nombre} ${client.apellido}` : (sale.cliente_nombre || 'Cliente desconocido');
+            const client = clientsMap.get(sale.cliente_id);
+            const clientName = client ? `${client.nombre} ${client.apellido || ''}`.trim() : (sale.cliente_nombre || 'Cliente desconocido');
 
             const saleBenefitId = String((sale as any).beneficio_aplicado?.id || '').toLowerCase();
             const saleBenefitTitle = String((sale as any).beneficio_aplicado?.titulo || '').toLowerCase();
@@ -373,7 +462,7 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
         setCashRetainedByProfMap(nextCashRetainedMap);
         setIsComputing(false);
 
-    }, [combinedSales, professionals, services, products, clients, dataLoading, activeFilters, discountsAffectCommissions]);
+    }, [combinedSales, professionals, services, products, clientsMap, dataLoading, isSyncing, activeFilters, discountsAffectCommissions]);
 
 
     // 4. Calculate Summaries
@@ -465,7 +554,7 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
         serviceSummary,
         productSummary,
         tipSummary,
-        loading: dataLoading || isComputing,
+        loading: dataLoading || isSyncing || clientsLoading || isComputing,
         raw: {
             locales,
             professionals

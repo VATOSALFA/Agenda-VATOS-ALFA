@@ -55,7 +55,7 @@ function serializeQueryConstraint(c: any): any {
 }
 
 export function useFirestoreQuery<T>(
-  collectionName: string,
+  collectionName: string | null | undefined,
   keyOrFirstConstraint?: any,
   ...otherConstraints: (QueryConstraint | undefined)[]
 ): UseFirestoreQuery<T> {
@@ -83,9 +83,10 @@ export function useFirestoreQuery<T>(
   const constraintsKey = JSON.stringify(finalConstraints.map(serializeQueryConstraint));
 
   useEffect(() => {
-    // Crucial check: do not run if db is not initialized.
-    if (!db) {
-      if (loading) setLoading(false);
+    // Crucial check: do not run if db is not initialized or collectionName is paused/empty.
+    if (!db || !collectionName) {
+      setData([]);
+      setLoading(false);
       return;
     }
 

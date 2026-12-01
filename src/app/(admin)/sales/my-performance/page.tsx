@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useMemo, useEffect } from "react";
-import { format, startOfDay, endOfDay, subDays } from "date-fns";
+import { format, startOfDay, endOfDay, subDays, startOfMonth, endOfMonth, subMonths, isSameDay } from "date-fns";
 import { es } from "date-fns/locale";
 import type { DateRange } from "react-day-picker";
 
@@ -30,7 +30,10 @@ export default function MyPerformancePage() {
     const { user } = useAuth();
     const { toast } = useToast();
 
-    const [dateRange, setDateRange] = useState<DateRange | undefined>(undefined);
+    const [dateRange, setDateRange] = useState<DateRange | undefined>(() => {
+        const today = new Date();
+        return { from: startOfDay(today), to: endOfDay(today) };
+    });
     const [isPopoverOpen, setIsPopoverOpen] = useState(false);
     const [activeFilters, setActiveFilters] = useState<{
         dateRange: DateRange | undefined;
@@ -55,31 +58,32 @@ export default function MyPerformancePage() {
     const activeProf = professionals?.find(p => p.id === effectiveProfessionalId);
 
     useEffect(() => {
-        const today = new Date();
-        const initialDateRange = { from: startOfDay(today), to: endOfDay(today) };
-        setDateRange(initialDateRange);
+        if (!effectiveProfessionalId) return;
 
-        if (effectiveProfessionalId) {
-            setActiveFilters({
-                dateRange: initialDateRange,
+        setActiveFilters(prev => {
+            const today = new Date();
+            const currentRange = prev.dateRange || dateRange || { from: startOfDay(today), to: endOfDay(today) };
+            return {
+                dateRange: currentRange,
                 local: 'todos',
                 paymentMethod: 'todos',
                 professional: effectiveProfessionalId
-            });
-        }
-    }, [user, effectiveProfessionalId]);
+            };
+        });
+    }, [effectiveProfessionalId]);
 
-    const handleSearch = () => {
+    const applyRangeAndSearch = (range: DateRange) => {
+        if (!range?.from) return;
+        const normalizedRange: DateRange = {
+            from: startOfDay(range.from),
+            to: endOfDay(range.to || range.from)
+        };
+        setDateRange(normalizedRange);
+
         if (!effectiveProfessionalId) {
             toast({ variant: 'destructive', title: 'Error', description: 'No se encontró tu perfil de profesional.' });
             return;
         }
-
-        const normalizedRange = dateRange?.from ? {
-            from: startOfDay(dateRange.from),
-            to: endOfDay(dateRange.to || dateRange.from)
-        } : undefined;
-        setDateRange(normalizedRange);
 
         setActiveFilters({
             dateRange: normalizedRange,
@@ -90,12 +94,34 @@ export default function MyPerformancePage() {
         setQueryKey(prev => prev + 1);
     };
 
+    const handleSearch = () => {
+        if (!dateRange?.from) {
+            if (!effectiveProfessionalId) {
+                toast({ variant: 'destructive', title: 'Error', description: 'No se encontró tu perfil de profesional.' });
+            }
+            return;
+        }
+        applyRangeAndSearch(dateRange);
+    };
+
     const handleDateSelect = (range: DateRange | undefined) => {
         setDateRange(range);
         if (range?.from && range?.to) {
             setIsPopoverOpen(false);
+            applyRangeAndSearch(range);
         }
     };
+
+    const quickPresets = useMemo(() => {
+        const today = new Date();
+        const prevMonth = subMonths(today, 1);
+        return [
+            { id: 'today', label: 'Hoy', range: { from: startOfDay(today), to: endOfDay(today) } },
+            { id: 'last7', label: '7 días', range: { from: startOfDay(subDays(today, 6)), to: endOfDay(today) } },
+            { id: 'thisMonth', label: 'Este mes', range: { from: startOfDay(startOfMonth(today)), to: endOfDay(today) } },
+            { id: 'lastMonth', label: 'Mes pasado', range: { from: startOfDay(startOfMonth(prevMonth)), to: endOfDay(endOfMonth(prevMonth)) } },
+        ];
+    }, []);
 
     const periodString = dateRange?.from ? (dateRange.to ? `${format(dateRange.from, "dd/MM/yyyy", { locale: es })} - ${format(dateRange.to, "dd/MM/yyyy", { locale: es })}` : format(dateRange.from, "dd/MM/yyyy", { locale: es })) : "Periodo no definido";
 
@@ -195,7 +221,33 @@ export default function MyPerformancePage() {
                     <CardTitle className="text-base font-semibold">Filtros</CardTitle>
                     <CardDescription className="text-xs">Selecciona el periodo para visualizar tu desempeño.</CardDescription>
                 </CardHeader>
-                <CardContent className="p-4 pt-2">
+                <CardContent className="p-4 pt-2 space-y-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {quickPresets.map((preset) => {
+                            const isActive = Boolean(
+                                activeFilters.dateRange?.from &&
+                                activeFilters.dateRange?.to &&
+                                isSameDay(activeFilters.dateRange.from, preset.range.from) &&
+                                isSameDay(activeFilters.dateRange.to, preset.range.to)
+                            );
+                            return (
+                                <button
+                                    key={preset.id}
+                                    type="button"
+                                    disabled={isLoading || !effectiveProfessionalId}
+                                    onClick={() => applyRangeAndSearch(preset.range)}
+                                    className={cn(
+                                        "text-xs font-semibold px-3 py-1.5 rounded-xl border transition-colors cursor-pointer disabled:opacity-50",
+                                        isActive
+                                            ? "bg-[#202A49] text-white border-blue-500 shadow-sm"
+                                            : "bg-muted/30 text-foreground border-border/60 hover:bg-blue-500/10 hover:text-blue-400 hover:border-blue-500/40"
+                                    )}
+                                >
+                                    {preset.label}
+                                </button>
+                            );
+                        })}
+                    </div>
                     <div className="flex flex-col sm:flex-row gap-3 sm:items-end">
                         <div className="space-y-1.5 flex-grow max-w-sm">
                             <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Periodo de tiempo</label>
@@ -256,32 +308,40 @@ export default function MyPerformancePage() {
                                         {mySales.length === 0 ? (
                                             <p className="text-center py-6 text-muted-foreground">No tienes ventas registradas en este periodo.</p>
                                         ) : (
-                                            <Table>
-                                                <TableHeader>
-                                                    <TableRow>
-                                                        <TableHead>Fecha</TableHead>
-                                                        <TableHead>Cliente</TableHead>
-                                                        <TableHead>Concepto</TableHead>
-                                                        <TableHead className="text-right">Total</TableHead>
-                                                    </TableRow>
-                                                </TableHeader>
-                                                <TableBody>
-                                                    {mySales.map(sale => {
-                                                        const dateObj = sale.fecha_hora_venta?.seconds ? new Date(sale.fecha_hora_venta.seconds * 1000) : new Date(sale.fecha_hora_venta);
-                                                        const myItems = sale.items.filter(i => i.barbero_id === effectiveProfessionalId);
-                                                        const concepts = myItems.map(i => i.nombre).join(', ');
+                                            <div className="overflow-x-auto">
+                                                <Table>
+                                                    <TableHeader>
+                                                        <TableRow className="h-8 bg-muted/30 hover:bg-muted/30 border-b border-border/60">
+                                                            <TableHead className="py-1 px-3 text-xs font-semibold">Fecha</TableHead>
+                                                            <TableHead className="py-1 px-3 text-xs font-semibold">Cliente</TableHead>
+                                                            <TableHead className="py-1 px-3 text-xs font-semibold">Concepto</TableHead>
+                                                            <TableHead className="py-1 px-3 text-xs font-semibold text-right">Total</TableHead>
+                                                        </TableRow>
+                                                    </TableHeader>
+                                                    <TableBody>
+                                                        {mySales.map(sale => {
+                                                            const dateObj = sale.fecha_hora_venta?.seconds ? new Date(sale.fecha_hora_venta.seconds * 1000) : new Date(sale.fecha_hora_venta);
+                                                            const myItems = sale.items.filter(i => i.barbero_id === effectiveProfessionalId);
+                                                            const concepts = myItems.map(i => i.nombre).join(', ');
+                                                            const clientDisplayName = sale.client
+                                                                ? `${sale.client.nombre} ${sale.client.apellido || ''}`.trim()
+                                                                : (sale.cliente_nombre || 'Cliente');
+                                                            const saleTotalDisplay = (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < sale.total)
+                                                                ? sale.monto_pagado_real
+                                                                : sale.total;
 
-                                                        return (
-                                                            <TableRow key={sale.id}>
-                                                                <TableCell>{format(dateObj, 'PP p', { locale: es })}</TableCell>
-                                                                <TableCell>{sale.client ? `${sale.client.nombre} ${sale.client.apellido || ''}` : 'Cliente'}</TableCell>
-                                                                <TableCell>{concepts}</TableCell>
-                                                                <TableCell className="text-right font-semibold text-foreground">${(sale.monto_pagado_real !== undefined && sale.monto_pagado_real < sale.total) ? sale.monto_pagado_real.toLocaleString('es-MX', { minimumFractionDigits: 2 }) : sale.total.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</TableCell>
-                                                            </TableRow>
-                                                        );
-                                                    })}
-                                                </TableBody>
-                                            </Table>
+                                                            return (
+                                                                <TableRow key={sale.id} className="h-9 hover:bg-muted/30 transition-colors border-b border-border/40">
+                                                                    <TableCell className="py-1.5 px-3 text-xs whitespace-nowrap">{format(dateObj, 'PP p', { locale: es })}</TableCell>
+                                                                    <TableCell className="py-1.5 px-3 text-xs">{clientDisplayName}</TableCell>
+                                                                    <TableCell className="py-1.5 px-3 text-xs">{concepts}</TableCell>
+                                                                    <TableCell className="py-1.5 px-3 text-xs text-right font-semibold text-foreground whitespace-nowrap">${Number(saleTotalDisplay || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                                                                </TableRow>
+                                                            );
+                                                        })}
+                                                    </TableBody>
+                                                </Table>
+                                            </div>
                                         )}
                                     </>
                                 )}
@@ -298,7 +358,7 @@ export default function MyPerformancePage() {
                                     <CardTitle className="text-lg">Tus Ventas Acumuladas</CardTitle>
                                 </CardHeader>
                                 <CardContent>
-                                    <div className="text-3xl font-bold">${(myCommissionSummary?.totalSales || 0).toLocaleString('es-MX', { minimumFractionDigits: 2 })}</div>
+                                    <div className="text-3xl font-bold">${(myCommissionSummary?.totalSales || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                                     <p className="text-sm text-muted-foreground mt-1">Este es el total de la venta de tus servicios/productos.</p>
                                 </CardContent>
                             </Card>
@@ -307,7 +367,7 @@ export default function MyPerformancePage() {
                                     <CardTitle className="text-lg text-primary">Tus Comisiones Generadas</CardTitle>
                                 </CardHeader>
                                 <CardContent>
-                                    <div className="text-3xl font-bold text-primary">${(myCommissionSummary?.totalCommission || 0).toLocaleString('es-MX', { minimumFractionDigits: 2 })}</div>
+                                    <div className="text-3xl font-bold text-primary">${(myCommissionSummary?.totalCommission || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                                     <p className="text-sm text-muted-foreground mt-1">Este es el monto que te corresponde de comisión (incluyendo propinas).</p>
                                 </CardContent>
                             </Card>
@@ -326,26 +386,28 @@ export default function MyPerformancePage() {
                                         {!myCommissionSummary || myCommissionSummary.details.length === 0 ? (
                                             <p className="text-center py-6 text-muted-foreground">No generaste comisiones en este periodo.</p>
                                         ) : (
-                                            <Table>
-                                                <TableHeader>
-                                                    <TableRow>
-                                                        <TableHead>Concepto</TableHead>
-                                                        <TableHead>Tipo</TableHead>
-                                                        <TableHead className="text-right">Monto Venta</TableHead>
-                                                        <TableHead className="text-right">Comisión</TableHead>
-                                                    </TableRow>
-                                                </TableHeader>
-                                                <TableBody>
-                                                    {myCommissionSummary.details.map((detail, index) => (
-                                                        <TableRow key={index}>
-                                                            <TableCell className="font-medium">{detail.itemName}</TableCell>
-                                                            <TableCell className="capitalize">{detail.itemType}</TableCell>
-                                                            <TableCell className="text-right">${detail.saleAmount.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</TableCell>
-                                                            <TableCell className="text-right text-primary font-bold">${detail.commissionAmount.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</TableCell>
+                                            <div className="overflow-x-auto">
+                                                <Table>
+                                                    <TableHeader>
+                                                        <TableRow className="h-8 bg-muted/30 hover:bg-muted/30 border-b border-border/60">
+                                                            <TableHead className="py-1 px-3 text-xs font-semibold">Concepto</TableHead>
+                                                            <TableHead className="py-1 px-3 text-xs font-semibold">Tipo</TableHead>
+                                                            <TableHead className="py-1 px-3 text-xs font-semibold text-right">Monto Venta</TableHead>
+                                                            <TableHead className="py-1 px-3 text-xs font-semibold text-right">Comisión</TableHead>
                                                         </TableRow>
-                                                    ))}
-                                                </TableBody>
-                                            </Table>
+                                                    </TableHeader>
+                                                    <TableBody>
+                                                        {myCommissionSummary.details.map((detail, index) => (
+                                                            <TableRow key={index} className="h-9 hover:bg-muted/30 transition-colors border-b border-border/40">
+                                                                <TableCell className="py-1.5 px-3 text-xs font-medium">{detail.itemName}</TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs capitalize">{detail.itemType}</TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs text-right whitespace-nowrap">${detail.saleAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs text-right text-primary font-bold whitespace-nowrap">${detail.commissionAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                                                            </TableRow>
+                                                        ))}
+                                                    </TableBody>
+                                                </Table>
+                                            </div>
                                         )}
                                     </>
                                 )}
@@ -362,7 +424,7 @@ export default function MyPerformancePage() {
                                 <CardDescription>Acumulado de propinas que te dejaron tus clientes en este periodo.</CardDescription>
                             </CardHeader>
                             <CardContent>
-                                <div className="text-4xl font-bold text-primary">${tipSummary.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</div>
+                                <div className="text-4xl font-bold text-primary">${tipSummary.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                             </CardContent>
                         </Card>
 
@@ -378,24 +440,26 @@ export default function MyPerformancePage() {
                                         {!myCommissionSummary || myCommissionSummary.details.filter(d => d.itemType === 'propina').length === 0 ? (
                                             <p className="text-center py-6 text-muted-foreground">No recibiste propinas en este periodo.</p>
                                         ) : (
-                                            <Table>
-                                                <TableHeader>
-                                                    <TableRow>
-                                                        <TableHead>Cliente</TableHead>
-                                                        <TableHead>Concepto</TableHead>
-                                                        <TableHead className="text-right">Monto Propina</TableHead>
-                                                    </TableRow>
-                                                </TableHeader>
-                                                <TableBody>
-                                                    {myCommissionSummary.details.filter(d => d.itemType === 'propina').map((prop, idx) => (
-                                                        <TableRow key={idx}>
-                                                            <TableCell>{prop.clientName || 'Cliente'}</TableCell>
-                                                            <TableCell>{prop.itemName}</TableCell>
-                                                            <TableCell className="text-right font-bold text-blue-400">+${prop.commissionAmount.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</TableCell>
+                                            <div className="overflow-x-auto">
+                                                <Table>
+                                                    <TableHeader>
+                                                        <TableRow className="h-8 bg-muted/30 hover:bg-muted/30 border-b border-border/60">
+                                                            <TableHead className="py-1 px-3 text-xs font-semibold">Cliente</TableHead>
+                                                            <TableHead className="py-1 px-3 text-xs font-semibold">Concepto</TableHead>
+                                                            <TableHead className="py-1 px-3 text-xs font-semibold text-right">Monto Propina</TableHead>
                                                         </TableRow>
-                                                    ))}
-                                                </TableBody>
-                                            </Table>
+                                                    </TableHeader>
+                                                    <TableBody>
+                                                        {myCommissionSummary.details.filter(d => d.itemType === 'propina').map((prop, idx) => (
+                                                            <TableRow key={idx} className="h-9 hover:bg-muted/30 transition-colors border-b border-border/40">
+                                                                <TableCell className="py-1.5 px-3 text-xs">{prop.clientName || 'Cliente'}</TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs">{prop.itemName}</TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs text-right font-bold text-blue-400 whitespace-nowrap">+${prop.commissionAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                                                            </TableRow>
+                                                        ))}
+                                                    </TableBody>
+                                                </Table>
+                                            </div>
                                         )}
                                     </>
                                 )}

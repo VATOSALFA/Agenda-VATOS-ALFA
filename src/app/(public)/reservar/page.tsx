@@ -13,7 +13,7 @@ import { Calendar } from '@/components/ui/calendar';
 import { CustomLoader } from '@/components/ui/custom-loader';
 import { format, isBefore, startOfToday, parse, set, addMinutes, isAfter, parseISO, addDays } from 'date-fns';
 import { es } from 'date-fns/locale';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Check, CheckCircle, ChevronLeft, ChevronRight, Clock, User, Scissors, Users, Trash2, Plus, Minus, CalendarDays, Layers, UserCheck, Edit2, ShoppingBag, Loader2, Sparkles, ArrowRight, X, Share2, Info, ShieldCheck, Phone, Mail, CreditCard } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
@@ -53,6 +53,25 @@ interface AppointmentConfig {
 const generateId = () => Math.random().toString(36).substr(2, 9);
 const formatPrice = (price: number) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(Number(price || 0));
 const correctName = (name: string) => name.replace(/[^a-zA-ZáéíóúÁÉÍÓÚñÑ\s]/g, '');
+const getPackageDescription = (name: string) => {
+    const cleanName = name.toLowerCase().trim();
+    if (cleanName.includes('héroe en descanso') || cleanName.includes('heroe en descanso')) {
+        return "Corte de cabello + arreglo de ceja + lavado de cabello + facial completo con masajeador relajante, spa y aceites.";
+    }
+    if (cleanName.includes('renovación alfa') || cleanName.includes('renovacion alfa')) {
+        return "Corte de cabello + facial completo con masajeador relajante, spa y aceites.";
+    }
+    if (cleanName.includes('caballero alfa')) {
+        return "Corte de cabello + arreglo de barba, afeitado clásico con toalla caliente.";
+    }
+    if (cleanName.includes('alfa superior')) {
+        return "Corte de cabello + arreglo de barba, afeitado clásico con toalla caliente + facial completo con masajeador relajante, spa y aceites.";
+    }
+    if (cleanName.includes('todo para el campeón') || cleanName.includes('todo para el campeon')) {
+        return "Corte de cabello + arreglo de barba, afeitado clásico con toalla caliente + arreglo de ceja + lavado de cabello + facial completo con masajeador relajante, spa y aceites.";
+    }
+    return null;
+};
 
 export default function BookingPage() {
     const scrollToSection = (id: string) => {
@@ -130,6 +149,7 @@ export default function BookingPage() {
     // Core State
     const [cart, setCart] = useState<CartItem[]>([]);
     const [productCart, setProductCart] = useState<any[]>([]);
+    const [selectedServiceDetail, setSelectedServiceDetail] = useState<any>(null); // For Service/Package Details Modal
     const [selectedPromotion, setSelectedPromotion] = useState<any>(null); // For Terms Modal
     const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
     const [termsModalOpen, setTermsModalOpen] = useState(false);
@@ -664,6 +684,67 @@ export default function BookingPage() {
             startConfiguration('combined');
         }
     };
+
+    const handleBookServiceFromModal = (service: any) => {
+        if (!service) return;
+        const alreadyInCart = cart.some((item) => item.serviceId === service.id);
+        const nextCart = alreadyInCart
+            ? cart
+            : [...cart, { uniqueId: generateId(), serviceId: service.id, service }];
+        if (!alreadyInCart) {
+            setCart(nextCart);
+        }
+        setSelectedServiceDetail(null);
+
+        if (preSelectedProId) {
+            setBookingMode('combined');
+            setActiveConfigId('combined');
+            setStep(2);
+            setConfigStep(0);
+            return;
+        }
+
+        if (nextCart.length > 1) {
+            setStep(1);
+        } else {
+            setBookingMode('combined');
+            startConfiguration('combined');
+        }
+    };
+
+    const selectedItemsSummaryLabel = useMemo(() => {
+        const grouped: { label: string; count: number }[] = [];
+        const indexMap = new Map<string, number>();
+
+        cart.forEach((item) => {
+            const name = String(item.service?.name || 'Servicio').trim();
+            const key = `svc:${item.serviceId}`;
+            const existingIdx = indexMap.get(key);
+            if (existingIdx !== undefined) {
+                grouped[existingIdx].count += 1;
+            } else {
+                indexMap.set(key, grouped.length);
+                grouped.push({ label: name, count: 1 });
+            }
+        });
+
+        productCart.forEach((prod) => {
+            const name = String(prod?.nombre || prod?.name || 'Producto').trim();
+            const key = `prod:${prod?.id || name}`;
+            const existingIdx = indexMap.get(key);
+            if (existingIdx !== undefined) {
+                grouped[existingIdx].count += 1;
+            } else {
+                indexMap.set(key, grouped.length);
+                grouped.push({ label: name, count: 1 });
+            }
+        });
+
+        if (grouped.length === 0) return 'Nada seleccionado';
+        return grouped
+            .map((entry) => (entry.count > 1 ? `${entry.count}x ${entry.label}` : entry.label))
+            .join(', ');
+    }, [cart, productCart]);
 
     const handleModeSelection = (mode: 'individual' | 'combined') => {
         setBookingMode(mode);
@@ -1536,7 +1617,11 @@ export default function BookingPage() {
                                         {visibleRegularServices.map((service: any) => {
                                             const count = getCount(service.id);
                                             return (
-                                                <Card key={service.id} className={cn("rounded-2xl border transition-all duration-200 hover:shadow-md", count > 0 ? "border-blue-500 bg-blue-500/5 shadow-xs" : "border-border/70 hover:border-blue-500/50")}>
+                                                <Card
+                                                    key={service.id}
+                                                    onClick={() => setSelectedServiceDetail(service)}
+                                                    className={cn("rounded-2xl border transition-all duration-200 hover:shadow-md cursor-pointer", count > 0 ? "border-blue-500 bg-blue-500/5 shadow-xs" : "border-border/70 hover:border-blue-500/50")}
+                                                >
                                                     <CardContent className="p-3.5 sm:p-4 flex items-center gap-3.5 sm:gap-4">
                                                         {(service.images && service.images.length > 0) && (
                                                             <div className="h-16 w-16 sm:h-20 sm:w-20 rounded-xl overflow-hidden flex-shrink-0 bg-slate-100 dark:bg-slate-800 border border-border/50 relative shadow-xs">
@@ -1570,7 +1655,7 @@ export default function BookingPage() {
                                                                 )}
                                                             </div>
                                                         </div>
-                                                        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                                                        <div className="flex items-center gap-2 sm:gap-3 shrink-0" onClick={(e) => e.stopPropagation()}>
                                                             {count > 0 && (
                                                                 <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 rounded-xl p-1 border border-border/50">
                                                                     <Button variant="ghost" size="icon" className="h-8 w-8 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg cursor-pointer" onClick={() => removeFromCart(service.id)}>
@@ -1600,7 +1685,11 @@ export default function BookingPage() {
                                         {visiblePackageServices.map((service: any) => {
                                             const count = getCount(service.id);
                                             return (
-                                                <Card key={service.id} className={cn("rounded-2xl border transition-all duration-200 hover:shadow-md", count > 0 ? "border-blue-500 bg-blue-500/5 shadow-xs" : "border-border/70 hover:border-blue-500/50")}>
+                                                <Card
+                                                    key={service.id}
+                                                    onClick={() => setSelectedServiceDetail(service)}
+                                                    className={cn("rounded-2xl border transition-all duration-200 hover:shadow-md cursor-pointer", count > 0 ? "border-blue-500 bg-blue-500/5 shadow-xs" : "border-border/70 hover:border-blue-500/50")}
+                                                >
                                                     <CardContent className="p-3.5 sm:p-4 flex items-center gap-3.5 sm:gap-4">
                                                         {(service.images && service.images.length > 0) && (
                                                             <div className="h-16 w-16 sm:h-20 sm:w-20 rounded-xl overflow-hidden flex-shrink-0 bg-slate-100 dark:bg-slate-800 border border-border/50 relative shadow-xs">
@@ -1634,7 +1723,7 @@ export default function BookingPage() {
                                                                 )}
                                                             </div>
                                                         </div>
-                                                        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                                                        <div className="flex items-center gap-2 sm:gap-3 shrink-0" onClick={(e) => e.stopPropagation()}>
                                                             {count > 0 && (
                                                                 <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 rounded-xl p-1 border border-border/50">
                                                                     <Button variant="ghost" size="icon" className="h-8 w-8 text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg cursor-pointer" onClick={() => removeFromCart(service.id)}>
@@ -1807,18 +1896,18 @@ export default function BookingPage() {
                                 )}
 
                                 {/* BARRA FLOTANTE INFERIOR OFICIAL CON EFECTO LÁSER */}
-                                <div className="fixed bottom-0 left-0 w-full px-4 sm:px-6 py-3 sm:py-3.5 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] text-white border-t-2 border-blue-500/60 flex justify-between items-center shadow-[0_-10px_35px_rgba(0,0,0,0.6)] z-50 animate-in slide-in-from-bottom-5 overflow-hidden">
+                                <div className="fixed bottom-0 left-0 w-full px-4 sm:px-6 py-3 sm:py-3.5 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] text-white border-t-2 border-blue-500/60 flex justify-between items-center gap-3 shadow-[0_-10px_35px_rgba(0,0,0,0.6)] z-50 animate-in slide-in-from-bottom-5 overflow-hidden">
                                     <div className="header-light-beam pointer-events-none" aria-hidden="true" />
-                                    <div className="relative z-10">
-                                        <p className="text-xs text-slate-300 font-medium">
-                                            {cart.length > 0 ? `${cart.length} servicio${cart.length !== 1 ? 's' : ''}` : ''}
-                                            {cart.length > 0 && productCart.length > 0 ? ', ' : ''}
-                                            {productCart.length > 0 ? `${productCart.length} producto${productCart.length !== 1 ? 's' : ''}` : ''}
-                                            {cart.length === 0 && productCart.length === 0 ? 'Nada seleccionado' : ''}
+                                    <div className="relative z-10 min-w-0 flex-1">
+                                        <p
+                                            className="text-xs text-slate-300 font-medium line-clamp-2 sm:truncate leading-snug"
+                                            title={selectedItemsSummaryLabel}
+                                        >
+                                            {selectedItemsSummaryLabel}
                                         </p>
                                         <p className="font-sans font-black text-lg sm:text-xl text-white tracking-tight">{formatPrice(totalPrice)}</p>
                                     </div>
-                                    <div className="relative z-10">
+                                    <div className="relative z-10 shrink-0">
                                         <Button
                                             variant="alfa"
                                             size="lg"
@@ -3079,6 +3168,139 @@ export default function BookingPage() {
                         </DialogContent>
                     </Dialog>
 
+
+                    {/* Modal de Detalles del Servicio / Paquete (Estilo Oficial VATOS ALFA) */}
+                    <Dialog open={!!selectedServiceDetail} onOpenChange={(open) => !open && setSelectedServiceDetail(null)}>
+                        <DialogContent
+                            hideCloseButton={true}
+                            className="w-[calc(100%-2rem)] sm:w-full max-w-2xl bg-background border-2 border-blue-500 p-0 overflow-hidden rounded-2xl shadow-[0_25px_60px_-15px_rgba(0,0,0,0.6)] flex flex-col max-h-[90vh] gap-0"
+                        >
+                            {/* Cabecera Oficial VATOS ALFA con haz de luz */}
+                            <div className="p-4 sm:p-5 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] text-white flex items-center justify-between border-b border-[#2d3a60]/60 relative overflow-hidden shrink-0">
+                                <div className="header-light-beam" aria-hidden="true" />
+                                <div className="relative z-10 flex items-center justify-between w-full gap-3">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                        <Scissors className="h-5 w-5 text-slate-300 shrink-0" />
+                                        <div className="min-w-0">
+                                            <DialogTitle className="text-base sm:text-lg font-bold text-white tracking-tight truncate">
+                                                {selectedServiceDetail?.name}
+                                            </DialogTitle>
+                                            <DialogDescription className="sr-only">
+                                                Detalles del servicio {selectedServiceDetail?.name}
+                                            </DialogDescription>
+                                        </div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setSelectedServiceDetail(null)}
+                                        className="p-1.5 text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
+                                        aria-label="Cerrar modal"
+                                    >
+                                        <X className="h-5 w-5" />
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Cuerpo del Modal */}
+                            <div className="p-5 sm:p-6 overflow-y-auto flex-1 flex flex-col gap-5">
+                                <div className="flex flex-col sm:flex-row gap-5 items-center sm:items-start">
+                                    {/* Imagen del Servicio */}
+                                    <div className="relative w-full sm:w-52 aspect-video sm:aspect-square rounded-xl overflow-hidden bg-slate-900 border border-border/60 shrink-0 shadow-sm">
+                                        {(() => {
+                                            const modalImg = selectedServiceDetail
+                                                ? (selectedServiceDetail.images?.[0] || getServiceLocalImage(selectedServiceDetail.name, selectedServiceDetail.images))
+                                                : null;
+                                            return modalImg ? (
+                                                <Image
+                                                    src={modalImg}
+                                                    alt={selectedServiceDetail?.name || 'Servicio'}
+                                                    fill
+                                                    sizes="(max-width: 640px) 100vw, 220px"
+                                                    className="object-cover"
+                                                    unoptimized
+                                                />
+                                            ) : (
+                                                <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-400">
+                                                    <Scissors className="h-12 w-12 text-slate-400" />
+                                                </div>
+                                            );
+                                        })()}
+                                    </div>
+
+                                    {/* Info: Precio, Duración, Anticipo y Descripción */}
+                                    <div className="flex-1 w-full flex flex-col justify-between">
+                                        <div>
+                                            <div className="flex items-baseline justify-between mb-3 pb-3 border-b border-border/60">
+                                                <span className="text-2xl sm:text-3xl font-bold text-foreground font-sans">
+                                                    {selectedServiceDetail ? formatPrice(selectedServiceDetail.price) : ''}
+                                                </span>
+                                                <div className="flex items-center text-muted-foreground gap-1.5 text-sm font-medium font-sans">
+                                                    <Clock className="h-4 w-4 text-slate-400" />
+                                                    <span>{selectedServiceDetail?.duration || selectedServiceDetail?.duracion || 40} min</span>
+                                                </div>
+                                            </div>
+
+                                            {selectedServiceDetail?.payment_type === 'online-deposit' && (
+                                                <div className="mb-4">
+                                                    <span className="text-xs text-[#C5A880] font-semibold bg-[#C5A880]/10 px-3 py-1.5 rounded-lg border border-[#C5A880]/30 flex items-center w-full justify-center gap-2">
+                                                        <span className="relative flex h-2 w-2">
+                                                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#C5A880] opacity-75"></span>
+                                                            <span className="relative inline-flex rounded-full h-2 w-2 bg-[#C5A880]"></span>
+                                                        </span>
+                                                        {(() => {
+                                                            const type = selectedServiceDetail.payment_amount_type || '%';
+                                                            const val = selectedServiceDetail.payment_amount_value;
+                                                            if (type === '$' && val) return `Requiere anticipo de $${val}`;
+                                                            if (type === '%' && val) return `Requiere anticipo del ${val}%`;
+                                                            return 'Requiere anticipo del 50%';
+                                                        })()}
+                                                    </span>
+                                                </div>
+                                            )}
+
+                                            <div className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                                                <h4 className="font-semibold text-foreground text-xs uppercase tracking-wider mb-1.5">
+                                                    Descripción del servicio
+                                                </h4>
+                                                {selectedServiceDetail?.description || (selectedServiceDetail?.name ? getPackageDescription(selectedServiceDetail.name) : null) ? (
+                                                    <p className="whitespace-pre-line text-slate-600 dark:text-slate-300">
+                                                        {selectedServiceDetail.description || getPackageDescription(selectedServiceDetail.name)}
+                                                    </p>
+                                                ) : (
+                                                    <p className="italic text-slate-400">Sin descripción detallada disponible.</p>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Botones de Acción: Agendar y Agregar */}
+                                <div className="pt-4 border-t border-border/60 flex flex-col gap-2.5">
+                                    <Button
+                                        variant="alfa"
+                                        className="w-full h-12 rounded-xl text-sm sm:text-base font-bold flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+                                        onClick={() => handleBookServiceFromModal(selectedServiceDetail)}
+                                    >
+                                        <CalendarDays className="w-4 h-4 text-slate-300" />
+                                        <span>Agendar este Servicio</span>
+                                        <ArrowRight className="w-4 h-4 text-slate-300" />
+                                    </Button>
+
+                                    <Button
+                                        variant="outline"
+                                        className="w-full h-10 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 hover:text-foreground flex items-center justify-center gap-1.5 cursor-pointer"
+                                        onClick={() => {
+                                            if (selectedServiceDetail) addToCart(selectedServiceDetail);
+                                            setSelectedServiceDetail(null);
+                                        }}
+                                    >
+                                        <Plus className="w-4 h-4 text-slate-400" />
+                                        <span>Agregar al Pedido y Seguir</span>
+                                    </Button>
+                                </div>
+                            </div>
+                        </DialogContent>
+                    </Dialog>
 
                     {/* Generic Terms/Privacy Modals */}
                     <LegalModals 

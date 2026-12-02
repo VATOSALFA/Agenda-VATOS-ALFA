@@ -1,15 +1,10 @@
 {
-  "silent": false,
-  "showModal": true,
-  "preserveVersion": false,
-  "version": "1796085994168",
-  "title": "Mejora en Mi Rendimiento para Staff",
-  "summary": "Consulta mensual optimizada y accesos rápidos de periodo en Mi Rendimiento.",
-  "notes": [
-    "Carga rápida del rendimiento mensual en Mi Rendimiento sin saturar el dispositivo móvil.",
-    "Nuevos botones de acceso rápido (Hoy, 7 días, Este mes y Mes pasado) con búsqueda automática.",
-    "Optimización de consultas en Reporte de Comisiones y Ventas Facturadas con carga inteligente de clientes.",
-    "Tablas responsivas y compactas para ventas, comisiones y propinas desde celular."
-  ],
-  "updatedAt": "2026-12-01T00:46:34.168Z"
+  "silent": true,
+  "showModal": false,
+  "preserveVersion": true,
+  "version": "1795999719497",
+  "title": "",
+  "summary": "",
+  "notes": [],
+  "updatedAt": "2026-12-01T23:02:00Z"
 }

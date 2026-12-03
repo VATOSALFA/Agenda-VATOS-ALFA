@@ -5378,6 +5378,61 @@ export const gestionarExencionYCodigosAnticipoSucursalTool = ai.defineTool(
         };
       }
 
+      // BLINDAJE ANTI-SOBRESCRITURA: Verificar en vivo si la cita ya tiene un anticipo o pago acreditado
+      // (por ejemplo, si el cliente pagó segundos antes por Mercado Pago o en sucursal)
+      const freshResSnap = await db.collection('reservas').doc(targetResDoc.id).get();
+      const freshResData = freshResSnap.exists ? freshResSnap.data() || {} : targetResDoc;
+      const freshStatus = String(freshResData.pago_estado || '').trim();
+      let existingPaidAmt = Math.max(
+        Number(freshResData.anticipo_pagado || 0),
+        Number(freshResData.anticipoPagado || 0),
+        Number(freshResData.monto_pagado_real || 0),
+        Number(freshResData.monto_pagado || 0),
+        Number(freshResData.monto_anticipo || 0)
+      );
+      let hasExistingPayment =
+        existingPaidAmt > 0 ||
+        freshStatus === 'deposit_paid' ||
+        freshStatus === 'anticipo_pagado' ||
+        freshStatus === 'Pagado' ||
+        freshStatus === 'pagado' ||
+        freshStatus === 'partial_payment' ||
+        Boolean(freshResData.mercado_pago_id || freshResData.deposit_payment_id || freshResData.deposit_paid_at);
+
+      if (!hasExistingPayment) {
+        const linkedSaleSnap = await db.collection('ventas').doc(targetResDoc.id).get();
+        if (linkedSaleSnap.exists) {
+          const saleData = linkedSaleSnap.data() || {};
+          const salePaid = Math.max(
+            Number(saleData.monto_pagado_real || 0),
+            Number(saleData.anticipo_pagado || 0),
+            Number(saleData.monto_pagado || 0)
+          );
+          if (salePaid > 0 || saleData.pago_estado === 'deposit_paid' || saleData.pago_estado === 'Pagado') {
+            hasExistingPayment = true;
+            existingPaidAmt = salePaid;
+          }
+        }
+      }
+
+      if (hasExistingPayment) {
+        const resTotal = Number(freshResData.precio || freshResData.total || freshResData.totalAmount || 0);
+        const saldoRestante = Math.max(0, resTotal - existingPaidAmt);
+        const fmtPaid = existingPaidAmt.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const fmtSaldo = saldoRestante.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        return {
+          ok: false,
+          yaPagado: true,
+          reservaId: targetResDoc.id,
+          cliente: freshResData.cliente_nombre || targetResDoc.cliente_nombre,
+          fecha: freshResData.fecha || targetResDoc.fecha,
+          hora: freshResData.hora_inicio || targetResDoc.hora_inicio,
+          anticipoPagado: existingPaidAmt,
+          saldoPendiente: saldoRestante,
+          mensaje: `No omití el anticipo porque la cita de **${freshResData.cliente_nombre || targetResDoc.cliente_nombre}** (${freshResData.fecha || targetResDoc.fecha} a las ${freshResData.hora_inicio || targetResDoc.hora_inicio}) **ya tiene un anticipo pagado de $${fmtPaid} MXN**${resTotal > 0 ? ` (saldo pendiente: $${fmtSaldo} MXN)` : ''} y ya está **Confirmada**. Conservé intacto su pago para que no se borre ni se le cobre doble al llegar.`,
+        };
+      }
+
       // Generar y quemar código de 4 dígitos de 1 uso para trazabilidad
       const autoPin = String(Math.floor(1000 + Math.random() * 9000));
       const nowIso = new Date().toISOString();
@@ -5481,6 +5536,25 @@ export const gestionarExencionYCodigosAnticipoSucursalTool = ai.defineTool(
 
       for (const rDoc of pendingResSnap.docs) {
         const rData = rDoc.data();
+        const rPaidAmt = Math.max(
+          Number(rData.anticipo_pagado || 0),
+          Number(rData.anticipoPagado || 0),
+          Number(rData.monto_pagado_real || 0),
+          Number(rData.monto_pagado || 0),
+          Number(rData.monto_anticipo || 0)
+        );
+        const rPagoEstado = String(rData.pago_estado || '').trim();
+        const rAlreadyPaid =
+          rPaidAmt > 0 ||
+          rPagoEstado === 'deposit_paid' ||
+          rPagoEstado === 'anticipo_pagado' ||
+          rPagoEstado === 'Pagado' ||
+          rPagoEstado === 'pagado' ||
+          rPagoEstado === 'partial_payment' ||
+          Boolean(rData.mercado_pago_id || rData.deposit_payment_id || rData.deposit_paid_at);
+
+        if (rAlreadyPaid) continue;
+
         if (
           rData.fecha >= todayIso &&
           rData.estado !== 'Cancelado' &&

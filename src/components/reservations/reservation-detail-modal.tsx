@@ -68,7 +68,7 @@ import { useAuth } from '@/contexts/firebase-auth-context';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { CancelReservationModal } from './cancel-reservation-modal';
 import { SaleDetailModal } from '../sales/sale-detail-modal';
-import { functions, httpsCallable } from '@/lib/firebase-client';
+import { auth as firebaseClientAuth, functions, httpsCallable } from '@/lib/firebase-client';
 
 import { useFirestoreQuery } from '@/hooks/use-firestore';
 import { logAuditAction } from '@/lib/audit-logger';
@@ -479,20 +479,49 @@ export function ReservationDetailModal({
     }
 
     try {
+      let refundSummaryDesc = "El estado de la reserva ha sido actualizado a 'Cancelado'.";
       if (isSandboxRes) {
         const resRef = doc(db, 'reservas_sandbox', reservationId);
         await updateDoc(resRef, { estado: 'Cancelado', motivo_cancelacion: reason || '' });
       } else {
-        await runTransaction(db, async (transaction) => {
-          if (!db) throw new Error("Database not available in transaction");
-          const resRef = doc(db, 'reservas', reservationId);
-          const clientRef = doc(db, 'clientes', reservation.cliente_id!);
+        let handledViaApi = false;
+        try {
+          const idToken = await firebaseClientAuth.currentUser?.getIdToken();
+          if (idToken) {
+            const resp = await fetch('/api/wallet/refund-reservation', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({ reservationId, reason: reason || 'Cancelada en Recepción' }),
+            });
+            if (resp.ok) {
+              const rJson = await resp.json();
+              handledViaApi = true;
+              if (Number(rJson?.refundedAmount) > 0) {
+                refundSummaryDesc = `Cancelación a tiempo: se abonaron $${Number(rJson.refundedAmount).toFixed(2)} MXN al Saldo Pase Alfa del cliente.`;
+              } else if (Number(rJson?.retainedAmount) > 0) {
+                refundSummaryDesc = `Cancelación tardía (< 2h): se retuvo el anticipo de $${Number(rJson.retainedAmount).toFixed(2)} MXN.`;
+              }
+            }
+          }
+        } catch (apiErr) {
+          console.warn('[Modal] Fallback a transacción local en cancelación:', apiErr);
+        }
 
-          transaction.update(resRef, { estado: 'Cancelado', motivo_cancelacion: reason || '' });
-          transaction.update(clientRef, {
-            citas_canceladas: increment(1)
+        if (!handledViaApi) {
+          await runTransaction(db, async (transaction) => {
+            if (!db) throw new Error("Database not available in transaction");
+            const resRef = doc(db, 'reservas', reservationId);
+            const clientRef = doc(db, 'clientes', reservation.cliente_id!);
+
+            transaction.update(resRef, { estado: 'Cancelado', motivo_cancelacion: reason || '' });
+            transaction.update(clientRef, {
+              citas_canceladas: increment(1)
+            });
           });
-        });
+        }
 
         sendBookingCancellationAction(reservationId, reason).catch((err) => {
           console.error("[Modal] Error al enviar correo de cancelación:", err);
@@ -503,7 +532,7 @@ export function ReservationDetailModal({
         title: "Reserva Cancelada",
         description: isSandboxRes
           ? "La reserva de prueba ha sido cancelada en Sandbox."
-          : "El estado de la reserva ha sido actualizado a 'Cancelado'.",
+          : refundSummaryDesc,
       });
 
       await logAuditAction({
@@ -548,6 +577,40 @@ export function ReservationDetailModal({
 
     setIsValidatingExempt(true);
     try {
+      const isSandboxRes = Boolean((reservation as any).isSandbox);
+      const targetCol = isSandboxRes ? 'reservas_sandbox' : 'reservas';
+      const resRef = doc(db, targetCol, reservation.id);
+
+      // Verificar en vivo si el cliente ya pagó anticipo segundos antes (evita borrar un anticipo acreditado)
+      const freshSnap = await getDoc(resRef);
+      if (freshSnap.exists()) {
+        const freshData = freshSnap.data() || {};
+        const paidAmt = Math.max(
+          Number(freshData.anticipo_pagado || 0),
+          Number(freshData.anticipoPagado || 0),
+          Number(freshData.monto_pagado_real || 0),
+          Number(freshData.monto_pagado || 0)
+        );
+        const st = String(freshData.pago_estado || '').trim();
+        const alreadyPaid =
+          paidAmt > 0 ||
+          st === 'deposit_paid' ||
+          st === 'anticipo_pagado' ||
+          st === 'Pagado' ||
+          st === 'pagado' ||
+          Boolean(freshData.mercado_pago_id || freshData.deposit_payment_id || freshData.deposit_paid_at);
+
+        if (alreadyPaid) {
+          toast({
+            title: 'Esta cita ya tiene anticipo pagado',
+            description: `Se detectó un pago acreditado de $${paidAmt.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN. No se aplicó exención para conservar el anticipo intacto.`,
+          });
+          setShowExemptBox(false);
+          setIsValidatingExempt(false);
+          return;
+        }
+      }
+
       const validation = await validateAndConsumeAuthCode({
         db,
         code: exemptAuthCode.trim(),
@@ -566,10 +629,6 @@ export function ReservationDetailModal({
         setIsValidatingExempt(false);
         return;
       }
-
-      const isSandboxRes = Boolean((reservation as any).isSandbox);
-      const targetCol = isSandboxRes ? 'reservas_sandbox' : 'reservas';
-      const resRef = doc(db, targetCol, reservation.id);
 
       await updateDoc(resRef, {
         exento_anticipo: true,

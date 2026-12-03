@@ -205,6 +205,13 @@ export async function POST(req: NextRequest) {
             }
         }
 
+        // Si la reserva ya tiene un pago parcial previo (ej. Saldo Pase Alfa combinado), descontarlo del mínimo requerido
+        const alreadyPaidOnExisting = existingResData
+            ? Math.max(0, Number(existingResData.anticipo_pagado || existingResData.anticipoPagado || 0))
+            : 0;
+        if (alreadyPaidOnExisting > 0 && serverCalculatedMinAmount > 0) {
+            serverCalculatedMinAmount = Math.max(1, Math.round((serverCalculatedMinAmount - alreadyPaidOnExisting) * 100) / 100);
+        }
         // Fallback a reserva existente en Firestore si no se enviaron servicios nuevos
         if (serverCalculatedMinAmount <= 0 && existingResData) {
             const resItemsSum = Array.isArray(existingResData.items)
@@ -216,10 +223,10 @@ export async function POST(req: NextRequest) {
             const resTotal = Number(existingResData.precio || resItemsSum || existingResData.total || existingResData.totalAmount || 0);
             const expectedDep = Number(existingResData.anticipo_esperado || 0);
             const pendingBal = Number(existingResData.saldo_pendiente || 0);
-            const candidateAmount = expectedDep > 0 ? expectedDep : (pendingBal > 0 ? pendingBal : resTotal);
-            if (candidateAmount > 0) {
-                serverCalculatedFullAmount = resTotal > 0 ? resTotal : candidateAmount;
-                serverCalculatedMinAmount = Math.min(serverCalculatedFullAmount, candidateAmount);
+            const rawCandidate = expectedDep > 0 ? Math.max(1, expectedDep - alreadyPaidOnExisting) : (pendingBal > 0 ? pendingBal : resTotal);
+            if (rawCandidate > 0) {
+                serverCalculatedFullAmount = resTotal > 0 ? resTotal : rawCandidate;
+                serverCalculatedMinAmount = Math.min(serverCalculatedFullAmount, rawCandidate);
             }
         }
 

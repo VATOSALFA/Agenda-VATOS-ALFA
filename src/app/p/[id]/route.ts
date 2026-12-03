@@ -178,11 +178,13 @@ export async function GET(
                 )
               : 0;
             const pTotal = Number(pData.precio || pItemsSum || pData.total || 0);
+            const pAlreadyPaid = Math.max(0, Number(pData.anticipo_pagado || pData.anticipoPagado || 0));
             const pDeposit =
               Number(pData.anticipo_esperado || pData.monto_anticipo || 0) ||
               Math.round(pTotal * 0.5) ||
               100;
-            const pTarget = mode === 'full' && pTotal > 0 ? pTotal : pDeposit;
+            const pBaseTarget = mode === 'full' && pTotal > 0 ? pTotal : pDeposit;
+            const pTarget = Math.max(1, Math.round((pBaseTarget - pAlreadyPaid) * 100) / 100);
             const pServices =
               Array.isArray(pData.items) && pData.items.length > 0
                 ? pData.items.map((i: any) => i.nombre || i.servicio).filter(Boolean).join(', ')
@@ -231,8 +233,48 @@ export async function GET(
         );
       }
 
-      const recData = recargaDoc.data() || {};
+      let recData = recargaDoc.data() || {};
       const statusParam = String(req.nextUrl.searchParams.get('status') || '').toLowerCase();
+      const shouldLiveVerify = wantsJson && req.nextUrl.searchParams.get('verify') === '1';
+
+      if (shouldLiveVerify && !recData.acreditado) {
+        try {
+          const accessToken = await getMercadoPagoToken(db);
+          if (accessToken) {
+            const mpRes = await fetch(
+              `https://api.mercadopago.com/v1/payments/search?external_reference=${encodeURIComponent(
+                reservationId
+              )}&sort=date_created&criteria=desc`,
+              {
+                headers: { Authorization: `Bearer ${accessToken}` },
+                cache: 'no-store',
+              }
+            );
+            if (mpRes.ok) {
+              const mpJson = await mpRes.json().catch(() => ({}));
+              const results = Array.isArray(mpJson?.results) ? mpJson.results : [];
+              const approvedPayment = results.find((p: any) => p?.status === 'approved' && p?.id);
+              if (approvedPayment?.id) {
+                await fetch(`${req.nextUrl.origin}/api/mercado-pago-webhook`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    type: 'payment',
+                    data: { id: String(approvedPayment.id) },
+                  }),
+                }).catch(() => {});
+                const refreshedDoc = await db.collection('recargas_monedero').doc(reservationId).get();
+                if (refreshedDoc.exists) {
+                  recData = refreshedDoc.data() || recData;
+                }
+              }
+            }
+          }
+        } catch {
+          // Proceed with Firestore snapshot if live verification fails
+        }
+      }
+
       const montoStr = `$${Number(recData.monto || 0).toLocaleString('es-MX', {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
@@ -240,11 +282,11 @@ export async function GET(
       const bonoCoins = Number(recData.bono_alfa_coins || 0);
       const bonoStr = bonoCoins > 0 ? ` y +${bonoCoins} Alfa Coins promocionales` : '';
 
-      if (recData.acreditado === true || recData.estado === 'aprobada' || statusParam === 'approved') {
+      if (recData.acreditado === true || recData.estado === 'aprobada' || (!wantsJson && statusParam === 'approved')) {
         if (wantsJson) {
           return NextResponse.json({
             id: reservationId,
-            status: 'approved',
+            status: recData.acreditado === true ? 'approved' : String(recData.estado || 'pending'),
             acreditado: Boolean(recData.acreditado),
             monto: Number(recData.monto || 0),
             bonoCoins,
@@ -446,11 +488,13 @@ export async function GET(
         )
       : 0;
     const totalAmount = Number(resData.precio || itemsSum || resData.total || 0);
+    const alreadyPaid = Math.max(0, Number(resData.anticipo_pagado || resData.anticipoPagado || 0));
     const depositAmount =
       Number(resData.anticipo_esperado || resData.monto_anticipo || 0) ||
       Math.round(totalAmount * 0.5) ||
       100;
-    const targetAmount = mode === 'full' && totalAmount > 0 ? totalAmount : depositAmount;
+    const baseTargetAmount = mode === 'full' && totalAmount > 0 ? totalAmount : depositAmount;
+    const targetAmount = Math.max(1, Math.round((baseTargetAmount - alreadyPaid) * 100) / 100);
 
     const servicesText =
       Array.isArray(resData.items) && resData.items.length > 0

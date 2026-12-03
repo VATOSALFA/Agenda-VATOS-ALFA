@@ -14,11 +14,41 @@ export interface AnticipoCalculation {
 export async function calcularAnticipoParaServicios(
   services: Array<any>,
   extraProductsAmount: number = 0,
-  horaInicio?: string
+  horaInicio?: string,
+  clientContext?: {
+    clientId?: string;
+    clientPhone?: string;
+    targetDate?: string;
+    excludeReservationId?: string;
+  }
 ): Promise<AnticipoCalculation> {
   const db = getDb();
   let total = Number(extraProductsAmount || 0);
   let upfrontFromServices = 0;
+
+  // 0. Verificar historial de cliente (exento_anticipo o penalización por inasistencias) y citas acumuladas en el mismo día
+  let clientDocData: any = null;
+  let resolvedClientId = String(clientContext?.clientId || '').trim();
+  const cleanPhone = String(clientContext?.clientPhone || '').replace(/\D/g, '').slice(-10);
+
+  try {
+    if (resolvedClientId) {
+      const cSnap = await db.collection('clientes').doc(resolvedClientId).get();
+      if (cSnap.exists) clientDocData = cSnap.data();
+    }
+    if (!clientDocData && cleanPhone.length === 10) {
+      for (const variant of [cleanPhone, `52${cleanPhone}`, `521${cleanPhone}`]) {
+        const qSnap = await db.collection('clientes').where('telefono', '==', variant).limit(1).get();
+        if (!qSnap.empty) {
+          resolvedClientId = qSnap.docs[0].id;
+          clientDocData = qSnap.docs[0].data();
+          break;
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
 
   for (const s of services) {
     const price = Number(s.price || s.precio || 0);
@@ -41,13 +71,32 @@ export async function calcularAnticipoParaServicios(
     }
   }
 
+  // Exención permanente activa (exento_anticipo === true con < 2 faltas desde su exención)
+  if (
+    clientDocData?.exento_anticipo === true &&
+    Number(clientDocData?.faltas_desde_exencion || 0) < 2
+  ) {
+    return {
+      requiereAnticipo: false,
+      montoTotal: total,
+      montoAnticipo: 0,
+      porcentajeAnticipo: 0,
+      saldoPendiente: total,
+      motivo: 'Cliente con exención de anticipo activa',
+    };
+  }
+
   // Regla Global: Consultar configuracion/reglas_reservas y configuracion/servicios en Firestore
   let globalMinThreshold = 190;
   let globalDefaultPercent = 50;
   let globalActive = true;
   let openingHourActive = true;
   let openingHourTarget = '10:00';
+  let openingHourEnd = '10:30';
   let openingHourPercent = 50;
+  let penaltyActive = true;
+  let maxNoShows = 2;
+  let penaltyPercent = 50;
 
   try {
     const [reglasDoc, cfgDoc] = await Promise.all([
@@ -71,10 +120,22 @@ export async function calcularAnticipoParaServicios(
       if (cfg.anticipo_horario_apertura_hora) {
         openingHourTarget = String(cfg.anticipo_horario_apertura_hora);
       }
+      if (cfg.anticipo_horario_apertura_hora_fin) {
+        openingHourEnd = String(cfg.anticipo_horario_apertura_hora_fin);
+      }
       if (Number(cfg.anticipo_horario_apertura_porcentaje) > 0) {
         openingHourPercent = Number(cfg.anticipo_horario_apertura_porcentaje);
       } else {
         openingHourPercent = globalDefaultPercent;
+      }
+      if (typeof cfg.penalizacion_inasistencias_activa === 'boolean') {
+        penaltyActive = cfg.penalizacion_inasistencias_activa;
+      }
+      if (Number(cfg.max_inasistencias_permitidas) > 0) {
+        maxNoShows = Number(cfg.max_inasistencias_permitidas);
+      }
+      if (Number(cfg.penalizacion_anticipo_porcentaje) > 0) {
+        penaltyPercent = Number(cfg.penalizacion_anticipo_porcentaje);
       }
     }
   } catch (err) {
@@ -84,11 +145,57 @@ export async function calcularAnticipoParaServicios(
   let finalUpfront = upfrontFromServices;
   let motivo = '';
 
-  if (openingHourActive && horaInicio && isOpeningHourTime(horaInicio, openingHourTarget) && total > 0) {
+  if (penaltyActive && clientDocData && total > 0) {
+    const noShows = Number(clientDocData.citas_no_asistidas || 0);
+    const cancels = Number(clientDocData.citas_canceladas || 0);
+    if (noShows >= maxNoShows || noShows + cancels >= maxNoShows) {
+      const penUpfront = total * (penaltyPercent / 100);
+      if (finalUpfront < penUpfront) {
+        finalUpfront = penUpfront;
+        motivo = `Aplica anticipo de garantía del ${penaltyPercent}% por historial previo de inasistencias/cancelaciones.`;
+      }
+    }
+  }
+
+  if (openingHourActive && horaInicio && isOpeningHourTime(horaInicio, openingHourTarget, openingHourEnd) && total > 0) {
     const openingUpfront = total * (openingHourPercent / 100);
     if (finalUpfront < openingUpfront) {
       finalUpfront = openingUpfront;
-      motivo = `Aplica anticipo del ${openingHourPercent}% por tratarse del horario de apertura (${openingHourTarget} AM).`;
+      motivo = `Aplica anticipo del ${openingHourPercent}% por tratarse del horario de apertura (${openingHourTarget} a ${openingHourEnd} AM).`;
+    }
+  }
+
+  // Escudo anti-fragmentación de citas en la misma fecha
+  if (globalActive && clientContext?.targetDate && (resolvedClientId || cleanPhone.length === 10) && total > 0) {
+    try {
+      const sameDaySnap = await db.collection('reservas').where('fecha', '==', clientContext.targetDate).get();
+      let sameDayActiveCount = 0;
+      let sameDayActiveTotal = 0;
+      sameDaySnap.docs.forEach((d) => {
+        if (clientContext.excludeReservationId && d.id === clientContext.excludeReservationId) return;
+        const r = d.data() || {};
+        const st = String(r.estado || '').toLowerCase();
+        if (st.includes('cancel') || st.includes('no asiste')) return;
+        const rPhone = String(r.cliente_telefono || '').replace(/\D/g, '').slice(-10);
+        const matchesClient =
+          (resolvedClientId && r.cliente_id === resolvedClientId) ||
+          (cleanPhone.length === 10 && rPhone === cleanPhone);
+        if (matchesClient) {
+          sameDayActiveCount += 1;
+          sameDayActiveTotal += Number(r.total || r.precio || 0);
+        }
+      });
+      if (sameDayActiveCount >= 1 || sameDayActiveTotal + total >= globalMinThreshold) {
+        if (sameDayActiveCount >= 1) {
+          const fragUpfront = total * (globalDefaultPercent / 100);
+          if (finalUpfront < fragUpfront) {
+            finalUpfront = fragUpfront;
+            motivo = `Aplica anticipo del ${globalDefaultPercent}% por contar ya con ${sameDayActiveCount} cita(s) activa(s) en la misma fecha.`;
+          }
+        }
+      }
+    } catch {
+      // Non-fatal
     }
   }
 

@@ -1,12 +1,14 @@
 // API Route for email quick actions (confirm/cancel appointments)
 // GET is strictly read-only (redirects to /cita/accion confirmation page so email security scanners cannot cancel appointments)
-// POST performs the actual transactional update.
+// POST performs the actual transactional update, including Saldo Pase Alfa refund/retention policy.
 
 import { NextRequest, NextResponse } from 'next/server';
-import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { Timestamp } from 'firebase-admin/firestore';
 import { getDb } from '@/lib/firebase-server';
 import { checkRateLimit, getRequestIp } from '@/lib/server-auth';
 import { sendBookingCancellation } from '@/lib/services/booking-cancellation-email';
+import { evaluateCancellationPolicy } from '@/lib/booking-rules';
+import { cancelReservationWithWalletPolicyServer } from '@/lib/services/reservation-cancellation-server';
 
 function getAppBaseUrl(): string {
   const raw =
@@ -79,7 +81,37 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    // Redirect to interactive confirmation page (never mutate state on GET!)
+    const isUnpaidPending =
+      reserva.pago_estado === 'pendiente_anticipo' ||
+      reserva.pago_estado === 'pending_payment' ||
+      reserva.pago_estado === 'pendiente' ||
+      reserva.pago_estado === 'Pendiente';
+
+    const paidDeposit = isUnpaidPending
+      ? Number(reserva.pagado_con_monedero || 0)
+      : Number(
+          reserva.anticipo_pagado ||
+            reserva.anticipoPagado ||
+            reserva.monto_pagado_real ||
+            reserva.monto_pagado ||
+            0
+        );
+
+    let depositNotice = '';
+    if (action === 'cancel' && paidDeposit > 0) {
+      const rulesSnap = await db.collection('configuracion').doc('reglas_reservas').get();
+      const rulesData = rulesSnap.exists ? rulesSnap.data() || {} : {};
+      const evalRes = evaluateCancellationPolicy({
+        appointmentDate: String(reserva.fecha || ''),
+        appointmentTime: String(reserva.hora_inicio || reserva.hora || '10:00'),
+        depositPaid: paidDeposit,
+        rules: rulesData as any,
+      });
+      depositNotice = evalRes.isLate
+        ? `Aviso importante: Faltan menos de ${evalRes.minHoursRequired} horas para tu cita. Si cancelas ahora, el anticipo de $${paidDeposit.toFixed(2)} MXN será retenido conforme a las políticas de reserva.`
+        : `Tu anticipo de $${paidDeposit.toFixed(2)} MXN se abonará al 100% en tu Saldo Pase Alfa (sin fecha de vencimiento) para tu próxima visita.`;
+    }
+
     const params = new URLSearchParams({
       status: 'pending',
       action,
@@ -87,6 +119,7 @@ export async function GET(req: NextRequest) {
       nombre: String(reserva.cliente_nombre || ''),
       fecha: String(reserva.fecha || ''),
       hora: String(reserva.hora_inicio || ''),
+      ...(depositNotice ? { depositNotice } : {}),
     });
 
     return NextResponse.redirect(`${baseUrl}/cita/accion?${params.toString()}`);
@@ -139,10 +172,70 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const reservaRef = snapshot.docs[0].ref;
-    const reservaId = snapshot.docs[0].id;
+    const reservaDoc = snapshot.docs[0];
+    const reservaRef = reservaDoc.ref;
+    const reservaId = reservaDoc.id;
+    const initialReserva = reservaDoc.data() || {};
     const todayIso = getTodayMexicoIso();
 
+    if (initialReserva.fecha && String(initialReserva.fecha) < todayIso) {
+      return NextResponse.json({ status: 'error', message: 'Esta cita ya pasó.' }, { status: 400 });
+    }
+
+    const currentStatus = initialReserva.status || initialReserva.estado || 'Reservado';
+    const completedStatuses = ['Completado', 'Venta completada', 'No asiste'];
+    if (completedStatuses.includes(currentStatus)) {
+      return NextResponse.json(
+        { status: 'error', message: 'Esta cita ya fue procesada.' },
+        { status: 400 }
+      );
+    }
+
+    if (action === 'cancel') {
+      if (currentStatus === 'Cancelado') {
+        return NextResponse.json({
+          status: 'already',
+          action,
+          nombre: initialReserva.cliente_nombre || '',
+          fecha: initialReserva.fecha || '',
+          hora: initialReserva.hora_inicio || '',
+        });
+      }
+
+      const cancelOutcome = await cancelReservationWithWalletPolicyServer({
+        db,
+        reservationId: reservaId,
+        reason: 'Cancelado por el cliente desde el correo',
+        actorLabel: 'Cliente (vía Email)',
+        clearActionToken: true,
+      });
+
+      sendBookingCancellation({
+        reservationId: reservaId,
+        reservation: { ...cancelOutcome.reservaData, id: reservaId, estado: 'Cancelado' },
+        reason: 'Cancelado por el cliente desde el correo',
+      }).catch((err) => {
+        console.error('[Cita Action POST] Error enviando correo de cancelación:', err);
+      });
+
+      const refundSummary =
+        cancelOutcome.refundedAmount > 0
+          ? `Se abonaron +$${cancelOutcome.refundedAmount.toFixed(2)} MXN a tu Saldo Pase Alfa (nuevo saldo disponible: $${cancelOutcome.newBalance.toFixed(2)} MXN, sin fecha de vencimiento).`
+          : cancelOutcome.retainedAmount > 0
+            ? `Por cancelación con menos de ${cancelOutcome.minHoursRequired} horas de anticipación, el anticipo de $${cancelOutcome.retainedAmount.toFixed(2)} MXN fue retenido.`
+            : '';
+
+      return NextResponse.json({
+        status: 'success',
+        action: 'cancel',
+        nombre: initialReserva.cliente_nombre || '',
+        fecha: initialReserva.fecha || '',
+        hora: initialReserva.hora_inicio || '',
+        refundSummary,
+      });
+    }
+
+    // Flujo de Confirmación ('confirm')
     const txOutcome = await db.runTransaction(async (tx) => {
       const freshDoc = await tx.get(reservaRef);
       if (!freshDoc.exists) {
@@ -152,26 +245,8 @@ export async function POST(req: NextRequest) {
       if (reserva.actionToken !== token) {
         return { kind: 'error' as const, message: 'Este enlace ya fue utilizado o expiró.' };
       }
-      if (reserva.fecha && String(reserva.fecha) < todayIso) {
-        return { kind: 'error' as const, message: 'Esta cita ya pasó.' };
-      }
-
-      const currentStatus = reserva.status || reserva.estado || 'Reservado';
-      const completedStatuses = ['Completado', 'Venta completada', 'No asiste'];
-      if (completedStatuses.includes(currentStatus)) {
-        return { kind: 'error' as const, message: 'Esta cita ya fue procesada.' };
-      }
-
-      if (action === 'confirm' && currentStatus === 'Confirmado') {
-        return {
-          kind: 'already' as const,
-          action,
-          nombre: reserva.cliente_nombre || '',
-          fecha: reserva.fecha || '',
-          hora: reserva.hora_inicio || '',
-        };
-      }
-      if (action === 'cancel' && currentStatus === 'Cancelado') {
+      const freshStatus = reserva.status || reserva.estado || 'Reservado';
+      if (freshStatus === 'Confirmado') {
         return {
           kind: 'already' as const,
           action,
@@ -181,38 +256,22 @@ export async function POST(req: NextRequest) {
         };
       }
 
-      const newStatus = action === 'confirm' ? 'Confirmado' : 'Cancelado';
       const historyEntry = {
-        action: newStatus,
+        action: 'Confirmado',
         by: 'Cliente (vía Email)',
         at: Timestamp.now(),
-        previousStatus: currentStatus,
+        previousStatus: freshStatus,
       };
 
       tx.update(reservaRef, {
-        status: newStatus,
-        estado: newStatus,
+        status: 'Confirmado',
+        estado: 'Confirmado',
         statusHistory: (reserva.statusHistory || []).concat(historyEntry),
-        ...(action === 'cancel'
-          ? {
-              actionToken: null,
-              motivo_cancelacion: 'Cancelado por el cliente desde el correo',
-              cancelado_en: Timestamp.now(),
-            }
-          : {}),
       });
-
-      if (action === 'cancel' && reserva.cliente_id) {
-        tx.update(db.collection('clientes').doc(reserva.cliente_id), {
-          citas_canceladas: FieldValue.increment(1),
-          actualizado_el: Timestamp.now(),
-        });
-      }
 
       return {
         kind: 'success' as const,
         action,
-        reserva,
         nombre: reserva.cliente_nombre || '',
         fecha: reserva.fecha || '',
         hora: reserva.hora_inicio || '',
@@ -230,16 +289,6 @@ export async function POST(req: NextRequest) {
         nombre: txOutcome.nombre,
         fecha: txOutcome.fecha,
         hora: txOutcome.hora,
-      });
-    }
-
-    if (action === 'cancel') {
-      sendBookingCancellation({
-        reservationId: reservaId,
-        reservation: { ...txOutcome.reserva, id: reservaId, estado: 'Cancelado' },
-        reason: 'Cancelado por el cliente desde el correo',
-      }).catch((err) => {
-        console.error('[Cita Action POST] Error enviando correo de cancelación:', err);
       });
     }
 

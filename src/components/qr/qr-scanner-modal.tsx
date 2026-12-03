@@ -103,6 +103,11 @@ interface QRScannerModalProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   onClientSelectedForSale?: (client: Client) => void;
+  onApplyToSale?: (payload: {
+    client?: Client;
+    benefitRedeemed?: any;
+    useWallet?: boolean;
+  }) => void;
   fromCashbox?: boolean;
 }
 
@@ -140,7 +145,13 @@ function playBeep(success = true) {
   } catch (_) {}
 }
 
-export function QRScannerModal({ isOpen, onOpenChange, onClientSelectedForSale, fromCashbox = false }: QRScannerModalProps) {
+export function QRScannerModal({
+  isOpen,
+  onOpenChange,
+  onClientSelectedForSale,
+  onApplyToSale,
+  fromCashbox = false,
+}: QRScannerModalProps) {
   const { toast } = useToast();
   const { user } = useAuth();
   const canViewPhone = React.useMemo(() => {
@@ -433,11 +444,22 @@ export function QRScannerModal({ isOpen, onOpenChange, onClientSelectedForSale, 
               return r.cliente_id === found?.id || (cleanClientPhone && resPhone === cleanClientPhone);
             });
           anyRes = clientMatches[0] || null;
+          const unpaidCandidates = clientMatches.filter((r: any) => {
+            const st = String(r.estado || '').toLowerCase().trim();
+            return st !== 'completado' && st !== 'finalizado' && r.pago_estado !== 'Pagado';
+          });
           unpaidRes =
-            clientMatches.find((r: any) => {
-              const st = String(r.estado || '').toLowerCase().trim();
-              return st !== 'completado' && st !== 'finalizado' && r.pago_estado !== 'Pagado';
-            }) || null;
+            unpaidCandidates.find((r: any) => {
+              const srvTxt = [
+                r.servicio || '',
+                ...(Array.isArray(r.items) ? r.items.map((i: any) => i.nombre || i.servicio || '') : []),
+              ]
+                .join(' ')
+                .toLowerCase();
+              return srvTxt.includes('corte') && !srvTxt.includes('paquete') && !srvTxt.includes('ritual');
+            }) ||
+            unpaidCandidates[0] ||
+            null;
         } catch (e) {
           console.warn('Error buscando cita de hoy:', e);
         }
@@ -839,6 +861,27 @@ export function QRScannerModal({ isOpen, onOpenChange, onClientSelectedForSale, 
                   description: `El folio "${normalizedFolio}" ya fue utilizado el ${fechaStr} en ${cData.sucursal || 'Sombrerete'}.`,
                 });
                 return;
+              }
+              if (cData.estado === 'cancelado_por_cita_cancelada') {
+                playBeep(false);
+                toast({
+                  variant: 'destructive',
+                  title: '⛔ Folio Invalidado',
+                  description: `El folio "${normalizedFolio}" quedó invalidado porque su cita asociada fue cancelada. Solicita al cliente abrir nuevamente su QR si agendó otra cita hoy.`,
+                });
+                return;
+              }
+              if (cData.expiraEn) {
+                const expDt = cData.expiraEn?.toDate ? cData.expiraEn.toDate() : new Date(cData.expiraEn);
+                if (!isNaN(expDt.getTime()) && expDt < new Date()) {
+                  playBeep(false);
+                  toast({
+                    variant: 'destructive',
+                    title: '⛔ Código Temporal Expirado',
+                    description: `El código "${normalizedFolio}" expiró. Pide al cliente volver a abrir su código QR en la App.`,
+                  });
+                  return;
+                }
               }
               if (cData.clienteId && cData.signature) {
                 isOfficialAppQr = true;
@@ -2029,7 +2072,12 @@ export function QRScannerModal({ isOpen, onOpenChange, onClientSelectedForSale, 
 
       if (applyToCashbox) {
         onOpenChange(false);
-        if (fromCashbox) {
+        if (onApplyToSale) {
+          onApplyToSale({
+            client: scannedClient || undefined,
+            benefitRedeemed: benefitPayload,
+          });
+        } else if (fromCashbox) {
           document.dispatchEvent(
             new CustomEvent('apply-qr-to-sale', {
               detail: {
@@ -2133,7 +2181,7 @@ export function QRScannerModal({ isOpen, onOpenChange, onClientSelectedForSale, 
 
     onOpenChange(false);
 
-    if (onClientSelectedForSale && scannedClient && !applyFreeCutFromPass && !scannedBenefit && !preferWallet) {
+    if (onClientSelectedForSale && scannedClient && !applyFreeCutFromPass && !scannedBenefit && !preferWallet && !onApplyToSale) {
       onClientSelectedForSale(scannedClient);
     } else {
       // Disparar evento para abrir NewSaleSheet automáticamente con el cliente precargado
@@ -2154,6 +2202,15 @@ export function QRScannerModal({ isOpen, onOpenChange, onClientSelectedForSale, 
           phone: scannedClient.telefono || '',
           discount: 100,
         };
+      }
+
+      if (onApplyToSale) {
+        onApplyToSale({
+          client: scannedClient || undefined,
+          benefitRedeemed: safeBenefitToPass,
+          useWallet: preferWallet,
+        });
+        return;
       }
 
       if (fromCashbox) {

@@ -218,10 +218,12 @@ async function processApprovedPayment(
 
         const reservaRef = db.collection('reservas').doc(external_reference);
         const saleRef = db.collection('ventas').doc(external_reference);
+        const depSaleRef = !isOnlineTopup ? db.collection('ventas').doc(`deposit_${external_reference}`) : null;
 
-        const [reservaDoc, saleDoc, processedSnap, recargaDoc, paseAlfaCfgDoc] = await Promise.all([
+        const [reservaDoc, saleDoc, depSaleDoc, processedSnap, recargaDoc, paseAlfaCfgDoc] = await Promise.all([
             t.get(reservaRef),
             t.get(saleRef),
+            depSaleRef ? t.get(depSaleRef) : Promise.resolve(null),
             processedRef ? t.get(processedRef) : Promise.resolve(null),
             recargaRef ? t.get(recargaRef) : Promise.resolve(null),
             paseAlfaCfgRef ? t.get(paseAlfaCfgRef) : Promise.resolve(null),
@@ -614,22 +616,34 @@ async function processApprovedPayment(
                 : 0;
             const total = Number(data.totalAmount || data.precio || data.total || itemsSum || 0);
             const realTotal = total > 0 ? total : paid;
+            const prevWalletPaid = Math.max(0, Number(data.pagado_con_monedero || 0));
             const prevPaid = (data.mercado_pago_id && String(data.mercado_pago_id) === String(paymentInfo.id))
-                ? 0
+                ? prevWalletPaid
                 : Number(data.anticipo_pagado || data.anticipoPagado || 0);
-            const totalPaidNow = prevPaid + paid;
+            const totalPaidNow = Math.round((prevPaid + paid) * 100) / 100;
+            const freshOnlinePaid = Math.max(0, Math.round((totalPaidNow - prevWalletPaid) * 100) / 100);
             const expectedDeposit = Number(data.anticipo_esperado || 0);
             const meetsDeposit = expectedDeposit <= 0 || totalPaidNow + 1 >= expectedDeposit;
             const newPaymentStatus = meetsDeposit
                 ? determinePaymentStatus(realTotal, totalPaidNow)
                 : 'partial_payment';
-            const saldoPendiente = newPaymentStatus === 'Pagado' ? 0 : Math.max(0, realTotal - totalPaidNow);
+            const saldoPendiente = newPaymentStatus === 'Pagado' ? 0 : Math.max(0, Math.round((realTotal - totalPaidNow) * 100) / 100);
 
             // Ensure Spanish Agenda fields exist even if document was previously created with English keys
             const backfillFields = buildAgendaReservationFields(data, external_reference, realTotal, totalPaidNow, saldoPendiente);
+            const targetDepositSaleRef = depSaleDoc?.exists && depSaleRef ? depSaleRef : saleRef;
+            const targetDepositSaleExists = Boolean(depSaleDoc?.exists || saleDoc.exists);
+            const targetDepositSaleData = (depSaleDoc?.exists ? depSaleDoc.data() : saleDoc.data()) || {};
 
             t.update(reservaRef, {
                 ...backfillFields,
+                monto_pagado_real: freshOnlinePaid,
+                ...(prevWalletPaid > 0 ? {
+                    pagado_con_monedero: prevWalletPaid,
+                    metodo_pago_anticipo: 'combinado',
+                    payment_method: 'Saldo Pase Alfa + Pagos en linea',
+                    deposit_payment_id: depSaleDoc?.exists ? `deposit_${external_reference}` : external_reference,
+                } : {}),
                 pago_estado: newPaymentStatus,
                 estado: (data.estado === 'Asiste' || data.estado === 'Completado')
                     ? data.estado
@@ -637,17 +651,18 @@ async function processApprovedPayment(
                 updatedAt: paidAtDate,
             });
 
-            if (!saleDoc.exists) {
-                t.set(saleRef, {
-                    id: external_reference,
+            if (!targetDepositSaleExists) {
+                t.set(targetDepositSaleRef, {
+                    id: targetDepositSaleRef.id,
                     reservationId: external_reference,
                     fecha_hora_venta: paidAtDate,
                     fecha_pago: paidAtDate,
                     total: realTotal,
                     subtotal: realTotal,
                     descuento: { valor: 0, tipo: 'fixed', monto: 0 },
-                    metodo_pago: 'mercadopago',
-                    monto_pagado_real: totalPaidNow,
+                    metodo_pago: prevWalletPaid > 0 ? 'combinado' : 'mercadopago',
+                    ...(prevWalletPaid > 0 ? { pago_monedero: prevWalletPaid, monedero_descontado: true } : {}),
+                    monto_pagado_real: freshOnlinePaid,
                     monto_anticipo: totalPaidNow,
                     anticipoPagado: totalPaidNow,
                     anticipo_pagado: totalPaidNow,
@@ -676,35 +691,36 @@ async function processApprovedPayment(
                         efectivo: 0,
                         tarjeta: 0,
                         transferencia: 0,
-                        pagos_en_linea: totalPaidNow,
+                        pagos_en_linea: freshOnlinePaid,
+                        ...(prevWalletPaid > 0 ? { monedero: prevWalletPaid } : {}),
                     },
                 });
-            } else {
-                const sData = saleDoc.data() || {};
-                if (sData.pago_estado !== 'Pagado') {
-                    t.update(saleRef, {
-                        reservationId: external_reference,
-                        cliente_id: backfillFields.cliente_id,
-                        cliente_nombre: backfillFields.cliente_nombre,
-                        professional_id: backfillFields.barbero_id || null,
-                        pago_estado: newPaymentStatus === 'Pagado' ? 'Pagado' : (meetsDeposit ? 'deposit_paid' : 'partial_payment'),
-                        mercado_pago_status: 'approved',
-                        mercado_pago_id: String(paymentInfo.id),
-                        monto_pagado_real: totalPaidNow,
-                        monto_anticipo: totalPaidNow,
-                        anticipoPagado: totalPaidNow,
-                        anticipo_pagado: totalPaidNow,
-                        monto_pagado: totalPaidNow,
-                        saldo_pendiente: saldoPendiente,
-                        fecha_pago: paidAtDate,
-                        detalle_pago_combinado: {
-                            efectivo: 0,
-                            tarjeta: 0,
-                            transferencia: 0,
-                            pagos_en_linea: totalPaidNow,
-                        },
-                    });
-                }
+            } else if (targetDepositSaleData.pago_estado !== 'Pagado') {
+                t.update(targetDepositSaleRef, {
+                    reservationId: external_reference,
+                    cliente_id: backfillFields.cliente_id,
+                    cliente_nombre: backfillFields.cliente_nombre,
+                    professional_id: backfillFields.barbero_id || null,
+                    metodo_pago: prevWalletPaid > 0 ? 'combinado' : 'mercadopago',
+                    ...(prevWalletPaid > 0 ? { pago_monedero: prevWalletPaid, monedero_descontado: true } : {}),
+                    pago_estado: newPaymentStatus === 'Pagado' ? 'Pagado' : (meetsDeposit ? 'deposit_paid' : 'partial_payment'),
+                    mercado_pago_status: 'approved',
+                    mercado_pago_id: String(paymentInfo.id),
+                    monto_pagado_real: freshOnlinePaid,
+                    monto_anticipo: totalPaidNow,
+                    anticipoPagado: totalPaidNow,
+                    anticipo_pagado: totalPaidNow,
+                    monto_pagado: totalPaidNow,
+                    saldo_pendiente: saldoPendiente,
+                    fecha_pago: paidAtDate,
+                    detalle_pago_combinado: {
+                        efectivo: 0,
+                        tarjeta: 0,
+                        transferencia: 0,
+                        pagos_en_linea: freshOnlinePaid,
+                        ...(prevWalletPaid > 0 ? { monedero: prevWalletPaid } : {}),
+                    },
+                });
             }
 
             console.log(`[Next.js] Reservation ${external_reference} updated with advance payment ($${paid} MXN, total=${totalPaidNow}, status: ${newPaymentStatus}).`);

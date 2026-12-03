@@ -2608,6 +2608,39 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
             .catch(() => {});
     }, [isOpen, db, selectedClient?.id, appliedBenefit, toast, juntosConfig?.coins_por_persona]);
 
+    // Auto-hidratar código "Invita a un Amigo" si el cliente lo ingresó al agendar su 1.ª cita en la App Móvil
+    useEffect(() => {
+        if (!isOpen || !db || !reservationId || appliedBenefit) return;
+        let cancelled = false;
+        getDoc(doc(db, 'reservas', reservationId))
+            .then(snap => {
+                if (cancelled || !snap.exists()) return;
+                const rData = snap.data();
+                if (rData?.es_referido_app && rData?.codigo_referido_aplicado) {
+                    const code = String(rData.codigo_referido_aplicado).trim().toUpperCase();
+                    const pct = Number(rData.descuento_referido_pct || referralConfig.descuento_amigo_pct || REFERRAL_DISCOUNT_PERCENT);
+                    const hostCoins = Number(rData.recompensa_anfitrion_coins || referralConfig.recompensa_anfitrion_coins || REFERRAL_HOST_REWARD_COINS);
+                    const folio = rData.folio_referido_app || `VA-REF-${code.slice(-4)}-${Date.now().toString().slice(-4)}`;
+                    setAppliedBenefit({
+                        folio,
+                        benefitTitle: 'Invita a un Amigo',
+                        benefitId: 'invita_amigo',
+                        isReferralBenefit: true,
+                        referralCode: code,
+                        referrerId: rData.referido_por_id || undefined,
+                        referrerName: rData.referido_por_nombre || 'Miembro Pase Alfa',
+                        discount: pct,
+                        rewardCoins: hostCoins,
+                        isReferralBlocked: false,
+                    });
+                }
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen, db, reservationId, appliedBenefit, referralConfig]);
+
     const handleRemoveAppliedBenefit = useCallback(() => {
         const refPct = Number(referralConfig.descuento_amigo_pct ?? REFERRAL_DISCOUNT_PERCENT);
         const maxDecimaCov = Math.max(Number(currentHaircutPrice || 140), Number(decimaConfig.cobertura_monto || 140));
@@ -4139,6 +4172,10 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
                     );
                     const refRewardId = `reward_ref_${Date.now()}`;
                     loyaltySnapshot.referrer_recompensa_pendiente_id = refRewardId;
+                    const existingHostPending = hostData?.recompensa_pendiente;
+                    const mergedFriendNames = existingHostPending?.amigo_referido_nombre && invitedFriendName
+                        ? `${existingHostPending.amigo_referido_nombre}, ${invitedFriendName}`
+                        : (invitedFriendName || existingHostPending?.amigo_referido_nombre || '');
 
                     await updateDoc(referrerRef, {
                         puntos: increment(dynamicRefHostCoins),
@@ -4147,21 +4184,32 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
                         puntosLealtad: increment(dynamicRefHostCoins),
                         puntos_lealtad: increment(dynamicRefHostCoins),
                         amigos_referidos: increment(1),
-                        recompensa_pendiente: {
-                            id: refRewardId,
-                            tipo_recompensa: 'referido',
-                            ...(invitedFriendName ? { amigo_referido_nombre: invitedFriendName } : {}),
-                            sello_agregado: false,
-                            sellos_ganados: 0,
-                            sellos_anteriores: hostCurrStamps,
-                            sellos_actuales: hostCurrStamps,
-                            meta_sellos: targetStampsConfig,
-                            corte_gratis_desbloqueado: Boolean(hostData?.corte_gratis_disponible),
-                            coins_ganadas: dynamicRefHostCoins,
-                            coins_anteriores: prevHostCoins,
-                            coins_actuales: prevHostCoins + dynamicRefHostCoins,
-                            fecha: new Date().toISOString(),
-                        },
+                        recompensa_pendiente: existingHostPending
+                            ? {
+                                ...existingHostPending,
+                                id: refRewardId,
+                                tipo_recompensa: existingHostPending.tipo_recompensa || 'referido',
+                                ...(mergedFriendNames ? { amigo_referido_nombre: mergedFriendNames } : {}),
+                                coins_ganadas: Number(existingHostPending.coins_ganadas || 0) + dynamicRefHostCoins,
+                                coins_anteriores: Number(existingHostPending.coins_anteriores ?? prevHostCoins),
+                                coins_actuales: prevHostCoins + dynamicRefHostCoins,
+                                fecha: new Date().toISOString(),
+                            }
+                            : {
+                                id: refRewardId,
+                                tipo_recompensa: 'referido',
+                                ...(invitedFriendName ? { amigo_referido_nombre: invitedFriendName } : {}),
+                                sello_agregado: false,
+                                sellos_ganados: 0,
+                                sellos_anteriores: hostCurrStamps,
+                                sellos_actuales: hostCurrStamps,
+                                meta_sellos: targetStampsConfig,
+                                corte_gratis_desbloqueado: Boolean(hostData?.corte_gratis_disponible),
+                                coins_ganadas: dynamicRefHostCoins,
+                                coins_anteriores: prevHostCoins,
+                                coins_actuales: prevHostCoins + dynamicRefHostCoins,
+                                fecha: new Date().toISOString(),
+                            },
                     });
                     toast({
                         title: `🪙 ¡${dynamicRefHostCoins} Alfa Coins Acreditados al Anfitrión!`,

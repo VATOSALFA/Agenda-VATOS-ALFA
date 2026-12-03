@@ -832,9 +832,12 @@ export function evaluateCancellationPolicy({
 
   let aptDate: Date | null = null;
   try {
-    const [y, m, d] = appointmentDate.split('-').map(Number);
-    const [h, min] = appointmentTime.split(':').map(Number);
-    aptDate = new Date(y, m - 1, d, h, min, 0);
+    const [y, m, d] = appointmentDate.trim().split('-').map(Number);
+    const [h, min] = appointmentTime.trim().split(':').map(Number);
+    if (!isNaN(y) && !isNaN(m) && !isNaN(d) && !isNaN(h) && !isNaN(min)) {
+      const isoCdmx = `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}T${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}:00-06:00`;
+      aptDate = new Date(isoCdmx);
+    }
   } catch {
     aptDate = null;
   }
@@ -875,7 +878,7 @@ export function evaluateCancellationPolicy({
     vigenciaDias: mergedRules.cancelacion_saldo_favor_vigencia_dias || 30,
     message: isLate
       ? `Cancelación tardía (a menos de ${minHours}h de la cita). Aplica retención del ${retainPct}% del anticipo ($${retainedAmount} MXN).`
-      : `Cancelación a tiempo (con más de ${minHours}h de anticipación). Anticipo de $${balanceToCredit} MXN acreditable como saldo a favor (vigencia de ${mergedRules.cancelacion_saldo_favor_vigencia_dias} días).`,
+      : `Cancelación a tiempo (con más de ${minHours}h de anticipación). El 100% del anticipo ($${balanceToCredit} MXN) se abona a favor en su Saldo Pase Alfa.`,
   };
 }
 

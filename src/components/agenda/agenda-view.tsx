@@ -53,6 +53,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Label } from '../ui/label';
 import { useLocal } from '@/contexts/local-context';
 import { useAuth } from '@/contexts/firebase-auth-context';
+import { auth as firebaseClientAuth } from '@/lib/firebase-client';
 import Image from 'next/image';
 import type { Profesional, Client, Service as ServiceType, ScheduleDay, Reservation, Local, TimeBlock, SaleItem, User as AppUser, Product, AgendaEvent, AgendaLayout } from '@/lib/types';
 
@@ -1333,6 +1334,17 @@ export default function AgendaView() {
       // Retained Deposit logic for "No asistió" (No asiste)
       if (newStatus === 'No asiste' && !isSandboxRes && isResDepositPaid) {
         const depositAmount = Number(resData?.anticipo_pagado || resData?.anticipoPagado || resData?.monto_pagado_real || resData?.monto_anticipo || 0);
+        const walletPaidPart = Math.max(
+          0,
+          Math.min(
+            depositAmount,
+            Number(
+              (resData as any)?.pagado_con_monedero ||
+                ((resData as any)?.metodo_pago_anticipo === 'monedero' ? depositAmount : 0)
+            )
+          )
+        );
+        const freshMoneyPart = Math.max(0, Math.round((depositAmount - walletPaidPart) * 100) / 100);
 
         if (depositAmount > 0) {
           const totalRes = resData?.total || depositAmount;
@@ -1369,10 +1381,17 @@ export default function AgendaView() {
             anticipo_pagado: depositAmount,
             tipo_venta: 'anticipo_retenido',
             total: depositAmount,
-            monto_pagado_real: depositAmount,
+            subtotal: depositAmount,
+            monto_pagado_real: freshMoneyPart,
+            ...(walletPaidPart > 0 ? { pago_monedero: walletPaidPart, monedero_descontado: true } : {}),
             saldo_pendiente: 0,
             pago_estado: 'Pagado',
-            metodo_pago: resData?.metodo_pago_anticipo || 'efectivo',
+            metodo_pago:
+              walletPaidPart > 0 && freshMoneyPart > 0
+                ? 'combinado'
+                : walletPaidPart > 0
+                  ? 'monedero'
+                  : resData?.metodo_pago_anticipo || 'efectivo',
             items: scaledItems,
             motivo: 'Anticipo Retenido por Inasistencia'
           }, { merge: true });
@@ -1381,6 +1400,7 @@ export default function AgendaView() {
             estado: 'No asiste',
             pago_estado: 'Pagado',
             saldo_pendiente: 0,
+            anticipo_retenido: true,
             monto_retenido: depositAmount
           });
 
@@ -1540,46 +1560,77 @@ export default function AgendaView() {
   };
 
   const handleCancelReservation = async (reservationId: string, reason: string) => {
-    const isSandboxRes = Boolean((selectedReservation as any)?.isSandbox);
-    if (!selectedReservation || (!selectedReservation.cliente_id && !isSandboxRes) || !db) {
+    const targetRes = reservationToCancel || selectedReservation;
+    const isSandboxRes = Boolean((targetRes as any)?.isSandbox);
+    if (!targetRes || (!targetRes.cliente_id && !isSandboxRes) || !db) {
       toast({ variant: 'destructive', title: "Error", description: "La reserva no tiene un cliente asociado o no hay conexión con la base de datos." });
       return;
     }
 
     try {
+      let refundSummaryDesc = "El estado de la reserva ha sido actualizado a 'Cancelado'.";
       if (isSandboxRes) {
         const resRef = doc(db, 'reservas_sandbox', reservationId);
         await updateDoc(resRef, { estado: 'Cancelado', motivo_cancelacion: reason || '' });
       } else {
-        await runTransaction(db, async (transaction) => {
-          if (!db) throw new Error("Database not available in transaction");
-          const resRef = doc(db, 'reservas', reservationId);
-          const clientRef = doc(db, 'clientes', selectedReservation.cliente_id!);
+        let handledViaApi = false;
+        try {
+          const idToken = await firebaseClientAuth.currentUser?.getIdToken();
+          if (idToken) {
+            const resp = await fetch('/api/wallet/refund-reservation', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({ reservationId, reason: reason || 'Cancelada en Recepción' }),
+            });
+            if (resp.ok) {
+              const rJson = await resp.json();
+              handledViaApi = true;
+              if (Number(rJson?.refundedAmount) > 0) {
+                refundSummaryDesc = `Cancelación a tiempo: se abonaron $${Number(rJson.refundedAmount).toFixed(2)} MXN al Saldo Pase Alfa del cliente.`;
+              } else if (Number(rJson?.retainedAmount) > 0) {
+                refundSummaryDesc = `Cancelación tardía (< 2h): se retuvo el anticipo de $${Number(rJson.retainedAmount).toFixed(2)} MXN.`;
+              }
+            }
+          }
+        } catch (apiErr) {
+          console.warn('[AgendaView] Fallback a transacción local en cancelación:', apiErr);
+        }
 
-          transaction.update(resRef, { estado: 'Cancelado', motivo_cancelacion: reason || '' });
-          transaction.update(clientRef, {
-            citas_canceladas: increment(1)
+        if (!handledViaApi) {
+          await runTransaction(db, async (transaction) => {
+            if (!db) throw new Error("Database not available in transaction");
+            const resRef = doc(db, 'reservas', reservationId);
+            const clientRef = doc(db, 'clientes', targetRes.cliente_id!);
+
+            transaction.update(resRef, { estado: 'Cancelado', motivo_cancelacion: reason || '' });
+            transaction.update(clientRef, {
+              citas_canceladas: increment(1)
+            });
           });
-        });
+        }
       }
 
       await logAuditAction({
         action: 'Cancelar Reserva' + (isSandboxRes ? ' (Sandbox)' : ''),
-        details: `Se canceló la cita del cliente ${selectedReservation.customer?.nombre || 'Desconocido'}. Motivo: ${reason || 'No especificado'}. Fecha: ${selectedReservation.fecha} a las ${selectedReservation.hora_inicio}.`,
+        details: `Se canceló la cita del cliente ${targetRes.customer?.nombre || 'Desconocido'}. Motivo: ${reason || 'No especificado'}. Fecha: ${targetRes.fecha} a las ${targetRes.hora_inicio}.`,
         userId: user?.uid || 'unknown',
         userName: user?.displayName || user?.email || 'Unknown',
         userRole: user?.role,
         severity: 'warning',
-        localId: selectedReservation.local_id || 'unknown'
+        localId: targetRes.local_id || 'unknown'
       });
 
       toast({
         title: isSandboxRes ? "Reserva Cancelada (Sandbox)" : "Reserva Cancelada",
         description: isSandboxRes
           ? "La cita de prueba ha sido cancelada en Sandbox."
-          : "El estado de la reserva ha sido actualizado a 'Cancelado'.",
+          : refundSummaryDesc,
       });
 
+      setReservationToCancel(null);
       setIsCancelModalOpen(false);
       setSelectedReservation(null);
       setIsDetailModalOpen(false);

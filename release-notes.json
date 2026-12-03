@@ -1,10 +1,17 @@
 {
-  "silent": true,
-  "showModal": false,
-  "preserveVersion": true,
-  "version": "1795999719497",
-  "title": "",
-  "summary": "",
-  "notes": [],
-  "updatedAt": "2026-12-01T23:02:00Z"
+  "silent": false,
+  "showModal": true,
+  "preserveVersion": false,
+  "version": "1796276500000",
+  "title": "Ecosistema Pase Alfa, Kiosco y Estación Inteligente",
+  "summary": "Lanzamiento integral de Saldo Pase Alfa, beneficios del Club en Kiosco/Estación, comisiones en cortesías y Janeth AI 24/7.",
+  "notes": [
+    "Estación de Barbero sin recepcionista: escáner QR de beneficios (10.° Corte, Cumpleaños con aviso de INE, Invita a un Amigo, Juntos es Mejor), canje de AlfaCoins por nivel y Cortesía Mensual VIP.",
+    "Kiosco de Autocobro blindado: verificación obligatoria por QR/código dinámico de la App para usar Saldo Pase Alfa, AlfaCoins o 10.° Corte Gratis.",
+    "Comisiones de barberos protegidas al 100% sobre precio regular en cortesías oficiales del Club sin inflar ingresos de caja.",
+    "Validación de Código de Amigo (ALFA-...) y cupones desde la App Móvil, con abono automático de +500 AlfaCoins al anfitrión al liquidar en sucursal.",
+    "Política unificada de cancelación (>= 2 h reembolso íntegro a Saldo Pase Alfa; < 2 h retención) e invalidación automática de folios cancelados.",
+    "Janeth AI 24/7 sincronizada con niveles 12/24, escudo anti-fragmentación y todos los beneficios vigentes del Club Pase Alfa."
+  ],
+  "updatedAt": "2026-12-03T05:41:40.000Z"
 }

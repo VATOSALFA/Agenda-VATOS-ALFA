@@ -26,6 +26,8 @@ import {
   calcularAnticipoParaServicios,
   crearPreferenciaMercadoPagoChat,
 } from '@/lib/ai/agent-payments';
+import { evaluateCancellationPolicy } from '@/lib/booking-rules';
+import { cancelReservationWithWalletPolicyServer } from '@/lib/services/reservation-cancellation-server';
 import {
   consultarPaseAlfaYPromocionesTool,
   computeClientLoyaltySummary,
@@ -785,7 +787,16 @@ export const crearCitaTool = ai.defineTool(
         };
       }
 
-      const anticipoCalc = await calcularAnticipoParaServicios(selectedServices, extraProductsAmount, normalizedTime);
+      const anticipoCalc = await calcularAnticipoParaServicios(
+        selectedServices,
+        extraProductsAmount,
+        normalizedTime,
+        {
+          clientId: chatContext?.clientId,
+          clientPhone: (telefonoCliente || chatContext?.clientPhone || '').replace(/\D/g, '').slice(-10),
+          targetDate: targetFecha,
+        }
+      );
 
       const nameParts = (nombreCliente || 'Cliente').trim().split(/\s+/);
       const firstName = nameParts[0] || 'Cliente';
@@ -1104,7 +1115,17 @@ export const agregarProductoACitaTool = ai.defineTool(
       if (!yaPagado) {
         const productsTotal = currentItems.filter(item => item.tipo === 'producto').reduce((sum, item) => sum + Number(item.precio || 0) * Number(item.cantidad || 1), 0);
         const services = currentItems.filter(item => item.tipo !== 'producto').map(item => ({ ...item, price: Number(item.precio || 0) }));
-        const calculation = await calcularAnticipoParaServicios(services, productsTotal, resData.hora_inicio);
+        const calculation = await calcularAnticipoParaServicios(
+          services,
+          productsTotal,
+          resData.hora_inicio,
+          {
+            clientId: resData.cliente_id,
+            clientPhone: resData.cliente_telefono || telefonoCliente,
+            targetDate: resData.fecha,
+            excludeReservationId: targetCitaId,
+          }
+        );
         montoAnticipo = Math.min(newTotal, Math.max(montoAnticipo, calculation.montoAnticipo));
         if (montoAnticipo > 0) {
           requiereAnticipo = true;
@@ -1221,40 +1242,95 @@ export const consultarCitasClienteTool = ai.defineTool(
 export const cancelarCitaTool = ai.defineTool(
   {
     name: 'cancelar_cita',
-    description: 'Cancela una cita del cliente por su ID o cancela su próxima cita activa si no se tiene el ID.',
+    description:
+      'Cancela una cita activa del cliente aplicando la política oficial de Saldo Pase Alfa (>= 2h abona el 100% del anticipo a su Saldo Pase Alfa sin vencimiento; < 2h retiene el anticipo previa confirmación del cliente).',
     inputSchema: z.object({
       citaId: z.string().optional().describe('ID de la reserva'),
       telefono: z.string().optional().describe('Teléfono del cliente para localizar la cita si no se tiene el ID'),
       motivo: z.string().optional().describe('Motivo de la cancelacion'),
+      confirmarRetencionTardia: z
+        .boolean()
+        .optional()
+        .describe('Poner en true ÚNICAMENTE si la cita está a menos de 2 horas, tenía anticipo pagado y el cliente ya confirmó explícitamente que acepta perder su anticipo al cancelar.'),
     }),
     outputSchema: z.object({
       exito: z.boolean(),
+      requiereConfirmacionPerdidaAnticipo: z.boolean().optional(),
+      reembolsadoASaldoPaseAlfaMxn: z.number().optional(),
+      nuevoSaldoPaseAlfaMxn: z.number().optional(),
+      anticipoRetenidoMxn: z.number().optional(),
       mensaje: z.string(),
     }),
   },
-  async ({ citaId, telefono, motivo }) => {
+  async ({ citaId, telefono, motivo, confirmarRetencionTardia }) => {
     try {
       const db = getDb();
       const doc = await getClientReservation(citaId, telefono);
-      const ref = doc.ref;
-      await db.runTransaction(async transaction => {
-        const fresh = await transaction.get(ref);
-        const data = fresh.data();
-        const initial = doc.data();
-        const clientMatch = (!initial.cliente_id || data?.cliente_id === initial.cliente_id) &&
-          (!initial.cliente_telefono || data?.cliente_telefono === initial.cliente_telefono);
-        if (!data || !isUpcomingReservation(data) || !clientMatch || data.fecha !== initial.fecha || data.hora_inicio !== initial.hora_inicio) {
-          throw new Error('La cita cambió o ya no está activa. Consulta nuevamente antes de cancelar.');
-        }
-        transaction.update(ref, {
-          estado: 'Cancelado',
-          cancelada_por_cliente: true,
-          etiqueta_recordatorio: 'cancelada',
-          motivo_cancelacion: motivo || 'Cancelada por cliente via Asistente Virtual Janet',
-          cancelada_en: new Date(),
-          updated_at: new Date(),
+      const data = doc.data() || {};
+      if (!isUpcomingReservation(data)) {
+        throw new Error('La cita cambió o ya no está activa. Consulta nuevamente antes de cancelar.');
+      }
+
+      const isUnpaidPending =
+        data.pago_estado === 'pendiente_anticipo' ||
+        data.pago_estado === 'pending_payment' ||
+        data.pago_estado === 'pendiente' ||
+        data.pago_estado === 'Pendiente';
+
+      const paidDeposit = isUnpaidPending
+        ? Number(data.pagado_con_monedero || 0)
+        : Number(
+            data.anticipo_pagado ||
+              data.anticipoPagado ||
+              data.monto_pagado_real ||
+              data.monto_pagado ||
+              0
+          );
+
+      if (paidDeposit > 0 && !confirmarRetencionTardia) {
+        const rulesSnap = await db.collection('configuracion').doc('reglas_reservas').get();
+        const rulesData = rulesSnap.exists ? rulesSnap.data() || {} : {};
+        const evalRes = evaluateCancellationPolicy({
+          appointmentDate: String(data.fecha || ''),
+          appointmentTime: String(data.hora_inicio || '10:00'),
+          depositPaid: paidDeposit,
+          rules: rulesData as any,
         });
+        if (evalRes.isLate) {
+          return {
+            exito: false,
+            requiereConfirmacionPerdidaAnticipo: true,
+            mensaje:
+              `⚠️ Aviso importante antes de cancelar: Faltan menos de ${evalRes.minHoursRequired} horas para la cita (${data.fecha} a las ${data.hora_inicio} hrs) y cuenta con un anticipo pagado de $${paidDeposit.toFixed(2)} MXN. ` +
+              `De acuerdo con nuestras políticas de reserva, al cancelar fuera del margen de ${evalRes.minHoursRequired} horas el anticipo se retiene por el tiempo apartado del barbero. ` +
+              `NO digas que ya está cancelada: infórmale esto con amabilidad al cliente y pregúntale si confirma proceder con la cancelación (cuando te diga que sí, llama a cancelar_cita con confirmarRetencionTardia=true).`,
+          };
+        }
+      }
+
+      const outcome = await cancelReservationWithWalletPolicyServer({
+        db,
+        reservationId: doc.id,
+        reason: motivo || 'Cancelada por cliente via Asistente Virtual Janet',
+        actorLabel: 'Cliente (vía Asistente Virtual Janet)',
       });
+
+      if (outcome.refundedAmount > 0) {
+        return {
+          exito: true,
+          reembolsadoASaldoPaseAlfaMxn: outcome.refundedAmount,
+          nuevoSaldoPaseAlfaMxn: outcome.newBalance,
+          mensaje: `Tu cita ha sido cancelada correctamente a tiempo y abonamos el 100% de tu anticipo (+$${outcome.refundedAmount.toFixed(2)} MXN) a tu Saldo Pase Alfa (nuevo saldo disponible: $${outcome.newBalance.toFixed(2)} MXN, sin fecha de vencimiento) para cuando gustes agendar de nuevo.`,
+        };
+      }
+
+      if (outcome.retainedAmount > 0) {
+        return {
+          exito: true,
+          anticipoRetenidoMxn: outcome.retainedAmount,
+          mensaje: `Tu cita ha sido cancelada. Por realizarse con menos de ${outcome.minHoursRequired} horas de anticipación, el anticipo de $${outcome.retainedAmount.toFixed(2)} MXN fue retenido conforme a la política de reserva.`,
+        };
+      }
 
       return { exito: true, mensaje: 'Tu cita ha sido cancelada correctamente en la agenda.' };
     } catch (e: any) {
@@ -1495,7 +1571,12 @@ export const reagendarCitaTool = ai.defineTool(
         }
       }
 
-      const nuevoAnticipo = await calcularAnticipoParaServicios(selectedServiceDocs, 0, targetHora);
+      const nuevoAnticipo = await calcularAnticipoParaServicios(selectedServiceDocs, 0, targetHora, {
+        clientId: data.cliente_id,
+        clientPhone: data.cliente_telefono || telefono,
+        targetDate: targetFecha,
+        excludeReservationId: targetCitaId,
+      });
 
       if (!Number.isFinite(duration) || duration <= 0) {
         duration = Number(data.duracion || 30);

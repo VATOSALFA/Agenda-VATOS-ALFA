@@ -36,7 +36,7 @@ import {
   validateTopupAmountRules,
   type SaldoPaseAlfaConfig,
 } from '@/lib/wallet-config';
-import type { Client, Local } from '@/lib/types';
+import type { Client, Local, Profesional } from '@/lib/types';
 import {
   Dialog,
   DialogContent,
@@ -69,6 +69,7 @@ interface WalletTopupModalProps {
   onOpenChange: (open: boolean) => void;
   client?: Client | null;
   localId?: string;
+  collectedByBarber?: Profesional | null;
   onSuccess?: (payload: WalletTopupSuccessPayload) => void;
 }
 
@@ -107,6 +108,7 @@ export function WalletTopupModal({
   onOpenChange,
   client: initialClient = null,
   localId: propLocalId,
+  collectedByBarber = null,
   onSuccess,
 }: WalletTopupModalProps) {
   const { user } = useAuth();
@@ -393,8 +395,10 @@ export function WalletTopupModal({
 
     const { cleanAmount, bonusCoins } = amountValidation;
     const clientFullName = `${liveClientData.nombre || ''} ${liveClientData.apellido || ''}`.trim() || 'Cliente';
-    const staffId = user?.uid || 'staff';
-    const staffName = user?.displayName || (user as any)?.name || user?.email || 'Recepción';
+    const staffId = collectedByBarber?.userId || collectedByBarber?.id || user?.uid || 'staff';
+    const staffName = collectedByBarber
+      ? `Estación — ${collectedByBarber.name}`
+      : user?.displayName || (user as any)?.name || user?.email || 'Recepción';
 
     // FLUJO A: COBRO EN TERMINAL POINT
     if (paymentMethod === 'tarjeta') {
@@ -438,7 +442,17 @@ export function WalletTopupModal({
             pago_estado: 'Pendiente',
             estado: 'pending',
             status: 'pending',
-            origen: 'recepcion',
+            origen: collectedByBarber ? 'estacion' : 'recepcion',
+            ...(collectedByBarber
+              ? {
+                  modalidad_sucursal: 'sin_recepcionista',
+                  origen_cobro: 'estacion',
+                  cobrado_por_barbero_id: collectedByBarber.id,
+                  cobrado_por_barbero_nombre: collectedByBarber.name,
+                  efectivo_retenido_barbero: 0,
+                  efectivo_descontado_en_comision: false,
+                }
+              : {}),
             subtotal: cleanAmount,
             descuento: { valor: 0, tipo: 'fixed', monto: 0 },
             total: cleanAmount,
@@ -727,7 +741,17 @@ export function WalletTopupModal({
           pago_estado: 'Pagado',
           estado: 'completed',
           status: 'completed',
-          origen: 'recepcion',
+          origen: collectedByBarber ? 'estacion' : 'recepcion',
+          ...(collectedByBarber
+            ? {
+                modalidad_sucursal: 'sin_recepcionista',
+                origen_cobro: 'estacion',
+                cobrado_por_barbero_id: collectedByBarber.id,
+                cobrado_por_barbero_nombre: collectedByBarber.name,
+                efectivo_retenido_barbero: paymentMethod === 'efectivo' ? cleanAmount : 0,
+                efectivo_descontado_en_comision: false,
+              }
+            : {}),
           subtotal: cleanAmount,
           descuento: { valor: 0, tipo: 'fixed', monto: 0 },
           total: cleanAmount,

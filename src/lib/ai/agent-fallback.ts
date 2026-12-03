@@ -109,7 +109,7 @@ export async function executeFallbackLogic({
 
   // 3. Detectores de intención y entidades
   const isAskingSensitiveInfo = /(cu[aá]nto ganan|sueldo|salario|comisi[oó]n|comisiones|finanzas|ventas del d[ií]a|ingresos de la barber|tel[eé]fono personal|celular de|n[uú]mero de .*(bety|beatriz|lalo|eduardo|ivon|lupita|alfredo)|direcci[oó]n personal|d[oó]nde vive|corte de caja)/i.test(text);
-  const isAskingLoyaltyOrPromos = /(pase alfa|alfa\s*coins?|monedas?|sellos?|lealtad|puntos|corte gratis|promoci[oó]n|promociones|cumplea[ñn]os|cu[aá]nto vale un alfa)/i.test(text);
+  const isAskingLoyaltyOrPromos = /(pase alfa|alfa\s*coins?|saldo\s*(pase\s*)?alfa|monedero|monedas?|sellos?|lealtad|puntos|corte gratis|promoci[oó]n|promociones|cumplea[ñn]os|referid|invita.*amigo|juntos es mejor|cu[aá]nto vale un alfa)/i.test(text);
   const isHaircut = /(corte|cabello|pelo|fade|degradado|desvanecido)/i.test(text);
   const isBeard = /(barba|bigote|afeitad|rasurad|toalla caliente)/i.test(text);
   const isAskingMultiServices = /(varios servicios|dos servicios|m[aá]s de un servicio|al mismo tiempo|juntos|combo|junto|corte.*y.*barba|corte.*\+.*barba|servicios al mismo tiempo)/i.test(text);
@@ -183,12 +183,12 @@ export async function executeFallbackLogic({
       const clientText =
         loyaltyRes.estadoClienteActual?.identificado
           ? (loyaltyRes.estadoClienteActual.appVinculada && loyaltyRes.estadoClienteActual.nivelActual && loyaltyRes.estadoClienteActual.nivelActual !== 'Sin Nivel'
-              ? `\n\nTu estado actual (${loyaltyRes.estadoClienteActual.nombre || 'Cliente'}): Nivel ${loyaltyRes.estadoClienteActual.nivelActual}, ${loyaltyRes.estadoClienteActual.sellosAcumulados ?? 0} sellos acumulados (te faltan ${loyaltyRes.estadoClienteActual.sellosParaCorteGratis ?? 10} para tu corte gratis) y saldo de ${loyaltyRes.estadoClienteActual.saldoAlfaCoins ?? 0} ALFA COINS ($${(loyaltyRes.estadoClienteActual.equivalenteEnPesosMxn ?? 0).toFixed(2)} MXN).`
-              : `\n\nTu estado actual (${loyaltyRes.estadoClienteActual.nombre || 'Cliente'}): Aún no tienes activa la App Móvil VATOS ALFA (Sin Nivel). ¡Descarga la App para activar tu Pase Alfa, acumular sellos para cortes gratis y ganar ALFA COINS en cada visita!`)
+              ? `\n\nTu estado actual (${loyaltyRes.estadoClienteActual.nombre || 'Cliente'}): Nivel ${loyaltyRes.estadoClienteActual.nivelActual}, ${loyaltyRes.estadoClienteActual.sellosAcumulados ?? 0}/${loyaltyRes.paseAlfaClub.sellosRequeridos} sellos (${loyaltyRes.estadoClienteActual.corteGratisListo ? '¡10.° Corte Gratis listo para canjear!' : `te faltan ${loyaltyRes.estadoClienteActual.sellosParaCorteGratis ?? 9} para tu corte gratis`}), ${loyaltyRes.estadoClienteActual.saldoAlfaCoins ?? 0} ALFA COINS (=$${(loyaltyRes.estadoClienteActual.equivalenteEnPesosMxn ?? 0).toFixed(2)} MXN) y Saldo Pase Alfa de $${(loyaltyRes.estadoClienteActual.saldoPaseAlfaMxn ?? 0).toFixed(2)} MXN.`
+              : `\n\nTu estado actual (${loyaltyRes.estadoClienteActual.nombre || 'Cliente'}): Aún no tienes activa la App Móvil VATOS ALFA (Sin Nivel). ¡Descarga gratis la App para activar tu Pase Alfa, acumular sellos para cortes gratis, usar tu Saldo Pase Alfa y ganar ALFA COINS en cada visita!`)
           : '';
-      return `¡Con mucho gusto te explico sobre nuestro Pase Alfa Club y sus beneficios!\n\n• Sellos Pase Alfa (Activo hoy): ${loyaltyRes.paseAlfaClub.descripcion} (${loyaltyRes.paseAlfaClub.terminosSellos})\n• ALFA COINS (Próximamente): ${loyaltyRes.alfaCoinsExplicacion.comoSeGanan} ${loyaltyRes.alfaCoinsExplicacion.cuantoValeUnAlfaCoin} Estarán disponibles muy pronto a través de nuestra App Oficial.\n• Cumpleaños: ${loyaltyRes.beneficioCumpleanos.descripcion} (${loyaltyRes.beneficioCumpleanos.terminos})${promosText}${clientText}`;
+      return `¡Con mucho gusto te explico sobre nuestro Pase Alfa Club y sus beneficios!\n\n• Sellos Pase Alfa (La Décima va por la Casa): ${loyaltyRes.paseAlfaClub.descripcion}\n• ALFA COINS (Activos): ${loyaltyRes.alfaCoinsExplicacion.comoSeGanan} ${loyaltyRes.alfaCoinsExplicacion.cuantoValeUnAlfaCoin}\n• Cumpleaños: ${loyaltyRes.beneficioCumpleanos.descripcion}${promosText}${clientText}`;
     } catch (_) {
-      return 'En el Pase Alfa Club acumulas 1 sello por cada visita pagada y al juntar 9 sellos tu corte #10 es 100% gratis. Además, muy pronto estarán disponibles los ALFA COINS en nuestra App Oficial (Próximamente), donde por cada $1.00 MXN pagado ganarás monedas canjeables por productos y descuentos.';
+      return 'En el Pase Alfa Club (activo gratis en nuestra App Oficial) acumulas 1 sello por cada visita elegible pagada y al juntar 9 sellos tu 10.° corte de cabello es gratis (canjeable Lunes a Viernes con cita previa). Además, ganas ALFA COINS por cada $1.00 MXN pagado (3% en Alfa Member, 5% en Alfa Gold y 7% en Alfa Black VIP) y puedes abonar Saldo Pase Alfa sin vencimiento con bonos de monedas gratis.';
     }
   }
 
@@ -214,7 +214,7 @@ export async function executeFallbackLogic({
     if (text.includes('privacidad') || text.includes('datos') || text.includes('correo') || text.includes('informaci')) {
       return '¡Sí, con mucho gusto! En VATOS ALFA cuidamos con estricta confidencialidad tus datos personales. Tu nombre, teléfono y correo se utilizan únicamente para la gestión de tus citas y recordatorios, y jamás se comparten ni venden a terceros. Puedes consultar el Aviso de Privacidad completo en: https://vatosalfa.com/privacidad. ¿Hay algo en lo que te pueda apoyar hoy?';
     }
-    return '¡Sí, por supuesto! Tengo acceso completo a los Términos y Condiciones de VATOS ALFA. En resumen: contamos con tolerancia estricta de 5 minutos; las cancelaciones o cambios con al menos 2 horas de anticipación conservan el 100% de tu anticipo como saldo a favor por 30 días (con menos de 2 horas o inasistencia se pierde por el tiempo apartado del barbero). Puedes consultar los términos completos en https://vatosalfa.com/terminos y nuestro aviso de privacidad en https://vatosalfa.com/privacidad. ¿Tienes alguna duda en específico?';
+    return '¡Sí, por supuesto! Tengo acceso completo a los Términos y Condiciones de VATOS ALFA. En resumen: contamos con tolerancia estricta de 5 minutos; las cancelaciones o cambios con al menos 2 horas de anticipación abonan el 100% de tu anticipo a tu Saldo Pase Alfa sin fecha de vencimiento (con menos de 2 horas o inasistencia se retiene el anticipo por el tiempo apartado del barbero). Puedes consultar los términos completos en https://vatosalfa.com/terminos y nuestro aviso de privacidad en https://vatosalfa.com/privacidad. ¿Tienes alguna duda en específico?';
   }
 
   // CASO 0.9: Envío de comprobante de pago o confirmación de transferencia

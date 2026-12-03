@@ -335,8 +335,9 @@ export default function FinanzasMensualesPage() {
     const [egresosSortConfig, setEgresosSortConfig] = useState<{ key: string; direction: SortDirection }>({ key: 'fecha', direction: 'asc' });
     const [cashMovementsSortConfig, setCashMovementsSortConfig] = useState<{ key: string; direction: SortDirection }>({ key: 'fecha', direction: 'desc' });
 
-    const [isIngresosCollapsed, setIsIngresosCollapsed] = useState(true);
-    const [isEgresosCollapsed, setIsEgresosCollapsed] = useState(true);
+    const [activeLedgerTab, setActiveLedgerTab] = useState<'ingresos' | 'egresos'>('ingresos');
+    const [isLedgerCollapsed, setIsLedgerCollapsed] = useState(false);
+    const [egresosSearch, setEgresosSearch] = useState('');
     const [isMovementsCollapsed, setIsMovementsCollapsed] = useState(true);
     const [isAdminBalanceCollapsed, setIsAdminBalanceCollapsed] = useState(true);
     const [isLiquidacionModalOpen, setIsLiquidacionModalOpen] = useState(false);
@@ -1286,8 +1287,25 @@ export default function FinanzasMensualesPage() {
         }));
     };
 
-    const totalEgresosPages = Math.ceil(calculatedEgresos.length / egresosPerPage);
-    const paginatedEgresos = calculatedEgresos.slice(
+    const filteredEgresos = useMemo(() => {
+        const q = egresosSearch.trim().toLowerCase();
+        if (!q) return calculatedEgresos;
+        return calculatedEgresos.filter((egreso: any) => {
+            const concepto = String(egreso.concepto || '').toLowerCase();
+            const aQuien = String(getNameFromId(egreso.aQuien) || '').toLowerCase();
+            const comentario = String(egreso.displayComment || egreso.comentarios || '').toLowerCase();
+            const pagadoPor = String(egreso.quienPagaNombre || '').toLowerCase();
+            return (
+                concepto.includes(q) ||
+                aQuien.includes(q) ||
+                comentario.includes(q) ||
+                pagadoPor.includes(q)
+            );
+        });
+    }, [calculatedEgresos, egresosSearch, professionals, users]);
+
+    const totalEgresosPages = Math.max(1, Math.ceil(filteredEgresos.length / egresosPerPage));
+    const paginatedEgresos = filteredEgresos.slice(
         (egresosPage - 1) * egresosPerPage,
         egresosPage * egresosPerPage
     );
@@ -1664,318 +1682,399 @@ export default function FinanzasMensualesPage() {
                     </Card>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-
-                    <Card className="lg:col-span-5 rounded-2xl border border-border/60 shadow-sm bg-card/60 backdrop-blur-sm overflow-hidden">
-                        <CardHeader className="cursor-pointer hover:bg-muted/20 transition-colors py-2.5 px-4 border-b border-border/40" onClick={() => setIsIngresosCollapsed(!isIngresosCollapsed)}>
-                            <div className="flex items-center justify-between">
-                                <CardTitle className="text-base font-semibold">Ingresos</CardTitle>
-                                <button type="button" className="text-slate-400 hover:text-foreground transition-colors p-1">
-                                    {isIngresosCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
+                <Card className="w-full rounded-2xl border border-border/60 shadow-sm bg-card/60 backdrop-blur-sm overflow-hidden">
+                    <CardHeader className="py-2.5 px-4 border-b border-border/40">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                            {/* Pestañas Ingresos / Egresos */}
+                            <div className="inline-flex items-center p-1 rounded-xl bg-muted/40 border border-border/50 w-full sm:w-auto">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setActiveLedgerTab('ingresos');
+                                        if (isLedgerCollapsed) setIsLedgerCollapsed(false);
+                                    }}
+                                    className={cn(
+                                        "flex-1 sm:flex-initial flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer",
+                                        activeLedgerTab === 'ingresos'
+                                            ? "bg-[#202A49] text-white shadow-xs"
+                                            : "text-muted-foreground hover:text-foreground"
+                                    )}
+                                >
+                                    <span>Ingresos</span>
+                                    <span className={cn(
+                                        "text-[11px] font-sans font-medium",
+                                        activeLedgerTab === 'ingresos' ? "text-slate-300" : "text-muted-foreground"
+                                    )}>
+                                        ${display_ingresosTotalesMes.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setActiveLedgerTab('egresos');
+                                        if (isLedgerCollapsed) setIsLedgerCollapsed(false);
+                                    }}
+                                    className={cn(
+                                        "flex-1 sm:flex-initial flex items-center justify-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer",
+                                        activeLedgerTab === 'egresos'
+                                            ? "bg-[#202A49] text-white shadow-xs"
+                                            : "text-muted-foreground hover:text-foreground"
+                                    )}
+                                >
+                                    <span>Egresos</span>
+                                    <span className={cn(
+                                        "text-[11px] font-sans font-medium",
+                                        activeLedgerTab === 'egresos' ? "text-slate-300" : "text-muted-foreground"
+                                    )}>
+                                        ${display_totalEgresos.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
                                 </button>
                             </div>
-                        </CardHeader>
-                        {!isIngresosCollapsed && (
-                            <CardContent className="p-0">
-                                <Table>
-                                    <TableHeader>
-                                        <TableRow className="h-8 bg-muted/30 hover:bg-muted/30 border-b border-border/60">
-                                            <TableHead className="py-1 px-1.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-[11px] sm:text-xs text-muted-foreground transition-colors" onClick={() => handleIngresosSort('fecha')}>
-                                                    Fecha {ingresosSortConfig.key === 'fecha' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="py-1 px-1.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-[11px] sm:text-xs text-muted-foreground transition-colors" onClick={() => handleIngresosSort('efectivo')}>
-                                                    Efectivo {ingresosSortConfig.key === 'efectivo' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="py-1 px-1.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-[11px] sm:text-xs text-muted-foreground transition-colors" onClick={() => handleIngresosSort('tarjeta')}>
-                                                    Tarjeta {ingresosSortConfig.key === 'tarjeta' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="py-1 px-1.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-[11px] sm:text-xs text-muted-foreground transition-colors" onClick={() => handleIngresosSort('transferencia')}>
-                                                    <span className="hidden sm:inline">Transferencia</span><span className="sm:hidden">Transf.</span> {ingresosSortConfig.key === 'transferencia' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="hidden md:table-cell py-1 px-3 text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleIngresosSort('pagos_en_linea')}>
-                                                    En línea {ingresosSortConfig.key === 'pagos_en_linea' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="py-1 px-1.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-muted-foreground text-right">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center justify-end gap-1 text-[11px] sm:text-xs text-muted-foreground transition-colors w-full" onClick={() => handleIngresosSort('total')}>
-                                                    <span className="hidden sm:inline">Total venta</span><span className="sm:hidden">Total</span> {ingresosSortConfig.key === 'total' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                        </TableRow>
-                                    </TableHeader>
-                                    <TableBody>
-                                        {isLoading ? (
-                                            <TableRow className="h-9">
-                                                <TableCell colSpan={6} className="text-center py-4">
-                                                    <Loader2 className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
-                                                </TableCell>
-                                            </TableRow>
-                                        ) : dailyIncome.length === 0 ? (
-                                            <TableRow className="h-9">
-                                                <TableCell colSpan={6} className="text-center py-4 text-xs text-muted-foreground">
-                                                    No hay ingresos registrados para {capitalize(monthName)}.
-                                                </TableCell>
-                                            </TableRow>
-                                        ) : (
-                                            paginatedIncomes.map((ingreso, i) => (
-                                                <TableRow key={i} className="h-9 hover:bg-muted/30 transition-colors border-b border-border/40">
-                                                    <TableCell className="py-1.5 px-1.5 sm:px-3 text-[11px] sm:text-xs whitespace-nowrap">{ingreso.fecha.split('-').reverse().join('/')}</TableCell>
-                                                    <TableCell className="py-1.5 px-1.5 sm:px-3 text-[11px] sm:text-xs">${ingreso.efectivo.toLocaleString('es-MX')}</TableCell>
-                                                    <TableCell className="py-1.5 px-1.5 sm:px-3 text-[11px] sm:text-xs">${ingreso.tarjeta.toLocaleString('es-MX')}</TableCell>
-                                                    <TableCell className="py-1.5 px-1.5 sm:px-3 text-[11px] sm:text-xs">${ingreso.transferencia.toLocaleString('es-MX')}</TableCell>
-                                                    <TableCell className="hidden md:table-cell py-1.5 px-3 text-xs">${ingreso.pagos_en_linea.toLocaleString('es-MX')}</TableCell>
-                                                    <TableCell className="py-1.5 px-1.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-foreground text-right">${ingreso.total.toLocaleString('es-MX')}</TableCell>
-                                                </TableRow>
-                                            ))
-                                        )}
-                                    </TableBody>
-                                </Table>
-                                {dailyIncome.length > 0 && (
-                                    <div className="flex flex-row items-center justify-between gap-2 p-2.5 sm:p-3 border-t border-border/40 w-full">
-                                        <div className="flex items-center gap-1 sm:gap-2">
-                                            <span className="text-[11px] text-muted-foreground sm:hidden">Filas:</span>
-                                            <span className="text-xs text-muted-foreground hidden sm:inline">Resultados por página</span>
-                                            <Select
-                                                value={`${incomesPerPage}`}
-                                                onValueChange={(value) => {
-                                                    setIncomesPerPage(Number(value));
-                                                    setIncomesPage(1);
-                                                }}
-                                            >
-                                                <SelectTrigger className="h-7 w-[54px] sm:w-[65px] text-xs px-1.5 bg-background">
-                                                    <SelectValue placeholder={incomesPerPage} />
-                                                </SelectTrigger>
-                                                <SelectContent className="border-2 border-blue-500 rounded-xl shadow-[0_10px_30px_rgba(59,130,246,0.18)] bg-[#151b2e] text-white p-1">
-                                                    <SelectItem value="10" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">10</SelectItem>
-                                                    <SelectItem value="20" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">20</SelectItem>
-                                                    <SelectItem value="50" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">50</SelectItem>
-                                                </SelectContent>
-                                            </Select>
-                                        </div>
-                                        <div className="text-[11px] sm:text-xs font-medium text-muted-foreground text-center">
-                                            <span className="hidden sm:inline">Página </span><span className="sm:hidden">Pág. </span>{incomesPage} de {totalIncomesPages}
-                                        </div>
-                                        <div className="flex items-center gap-1">
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                className="h-7 px-1.5 sm:px-2 text-xs"
-                                                onClick={() => setIncomesPage(p => Math.max(1, p - 1))}
-                                                disabled={incomesPage === 1}
-                                            >
-                                                <ChevronLeft className="h-3.5 w-3.5" />
-                                                <span className="hidden sm:inline ml-1">Anterior</span>
-                                            </Button>
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                className="h-7 px-1.5 sm:px-2 text-xs"
-                                                onClick={() => setIncomesPage(p => Math.min(totalIncomesPages, p + 1))}
-                                                disabled={incomesPage === totalIncomesPages}
-                                            >
-                                                <span className="hidden sm:inline mr-1">Siguiente</span>
-                                                <ChevronRight className="h-3.5 w-3.5" />
-                                            </Button>
-                                        </div>
-                                    </div>
-                                )}
-                            </CardContent>
-                        )}
-                    </Card>
-                    <Card className="lg:col-span-7 rounded-2xl border border-border/60 shadow-sm bg-card/60 backdrop-blur-sm overflow-hidden">
-                        <CardHeader className="cursor-pointer hover:bg-muted/20 transition-colors py-2.5 px-4 border-b border-border/40" onClick={() => setIsEgresosCollapsed(!isEgresosCollapsed)}>
-                            <div className="flex items-center justify-between">
-                                <CardTitle className="text-base font-semibold">Egresos</CardTitle>
-                                <div className="flex items-center gap-1.5 sm:gap-2">
-                                    <button 
-                                        type="button" 
-                                        className="text-slate-400 hover:text-foreground transition-colors p-1"
-                                        onClick={(e) => { 
-                                            e.stopPropagation(); 
-                                            setEditingEgreso(null); 
-                                            setIsEgresoModalOpen(true); 
-                                        }}
-                                        title="Agregar egreso"
-                                    >
-                                        <PlusCircle className="h-4 w-4" />
-                                    </button>
-                                    <button type="button" className="text-slate-400 hover:text-foreground transition-colors p-1">
-                                        {isEgresosCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
-                                    </button>
-                                </div>
-                            </div>
-                        </CardHeader>
-                        {!isEgresosCollapsed && (
-                            <CardContent className="p-0">
-                                <Table>
-                                    <TableHeader>
-                                        <TableRow className="h-8 bg-muted/30 hover:bg-muted/30 border-b border-border/60">
-                                            <TableHead className="py-1 px-1.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-muted-foreground whitespace-nowrap">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-[11px] sm:text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('fecha')}>
-                                                    Fecha {egresosSortConfig.key === 'fecha' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="py-1 px-1.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-[11px] sm:text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('concepto')}>
-                                                    Concepto {egresosSortConfig.key === 'concepto' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="hidden md:table-cell py-1 px-3 text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('aQuien')}>
-                                                    A quién se entrega {egresosSortConfig.key === 'aQuien' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="hidden lg:table-cell py-1 px-3 text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('comisionServicios')}>
-                                                    Com. Servicio {egresosSortConfig.key === 'comisionServicios' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="hidden lg:table-cell py-1 px-3 text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('comisionProductos')}>
-                                                    Com. Producto {egresosSortConfig.key === 'comisionProductos' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="hidden lg:table-cell py-1 px-3 text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('propina')}>
-                                                    Propina {egresosSortConfig.key === 'propina' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="hidden xl:table-cell py-1 px-3 text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('comentarios')}>
-                                                    Comentarios {egresosSortConfig.key === 'comentarios' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="hidden md:table-cell py-1 px-3 text-xs font-semibold text-muted-foreground">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('quienPagaNombre')}>
-                                                    Pagado por {egresosSortConfig.key === 'quienPagaNombre' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="py-1 px-1.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-muted-foreground text-right whitespace-nowrap">
-                                                <button type="button" className="hover:text-foreground font-medium flex items-center justify-end gap-1 text-[11px] sm:text-xs text-muted-foreground transition-colors w-full" onClick={() => handleEgresosSort('monto')}>
-                                                    Total {egresosSortConfig.key === 'monto' && <ArrowUpDown className="h-3 w-3" />}
-                                                </button>
-                                            </TableHead>
-                                            <TableHead className="w-[50px] sm:w-[70px] text-right py-1 px-1 sm:px-3 text-xs font-semibold text-muted-foreground"></TableHead>
-                                        </TableRow>
-                                    </TableHeader>
-                                    <TableBody>
-                                        {isLoading ? (
-                                            <TableRow className="h-9"><TableCell colSpan={10} className="text-center py-4"><Loader2 className="mx-auto h-5 w-5 animate-spin text-muted-foreground" /></TableCell></TableRow>
-                                        ) : calculatedEgresos.length === 0 ? (
-                                            <TableRow className="h-9"><TableCell colSpan={10} className="text-center py-4 text-xs text-muted-foreground">No hay egresos registrados.</TableCell></TableRow>
-                                        ) : (
-                                            paginatedEgresos.map((egreso: any) => {
-                                                const comS = egreso.displayComS;
-                                                const comP = egreso.displayComP;
-                                                const prop = egreso.displayProp;
-                                                const commentClean = egreso.displayComment;
 
-                                                return (
-                                                    <TableRow key={egreso.id} className="h-9 hover:bg-muted/30 transition-colors border-b border-border/40">
-                                                        <TableCell className="py-1.5 px-1.5 sm:px-3 text-[11px] sm:text-xs whitespace-nowrap text-muted-foreground font-medium">
-                                                            {egreso.fecha instanceof Timestamp ? format(egreso.fecha.toDate(), 'dd/MM HH:mm') : (egreso.fecha ? format(new Date(egreso.fecha), 'dd/MM HH:mm') : '-')}
-                                                        </TableCell>
-                                                        <TableCell className="py-1.5 px-1.5 sm:px-3 text-xs">
-                                                            <div className="font-medium text-foreground line-clamp-1">{egreso.concepto}</div>
-                                                            <div className="text-[10px] text-muted-foreground md:hidden flex items-center gap-1 mt-0.5">
-                                                                <span className="truncate max-w-[120px]">Para: {getNameFromId(egreso.aQuien)}</span>
-                                                                {egreso.quienPagaNombre && <span className="opacity-70 truncate max-w-[90px]">· {egreso.quienPagaNombre}</span>}
-                                                            </div>
-                                                        </TableCell>
-                                                        <TableCell className="hidden md:table-cell py-1.5 px-3 text-xs">{getNameFromId(egreso.aQuien)}</TableCell>
-                                                        <TableCell className="hidden lg:table-cell py-1.5 px-3 text-xs font-medium text-muted-foreground">{comS > 0 ? `$${comS.toLocaleString('es-MX', { minimumFractionDigits: 2 })}` : '-'}</TableCell>
-                                                        <TableCell className="hidden lg:table-cell py-1.5 px-3 text-xs font-medium text-muted-foreground">{comP > 0 ? `$${comP.toLocaleString('es-MX', { minimumFractionDigits: 2 })}` : '-'}</TableCell>
-                                                        <TableCell className="hidden lg:table-cell py-1.5 px-3 text-xs font-medium text-muted-foreground">{prop > 0 ? `$${prop.toLocaleString('es-MX', { minimumFractionDigits: 2 })}` : '-'}</TableCell>
-                                                        <TableCell className="hidden xl:table-cell py-1.5 px-3 text-xs text-muted-foreground truncate max-w-[120px]">{commentClean || '-'}</TableCell>
-                                                        <TableCell className="hidden md:table-cell py-1.5 px-3 text-xs text-muted-foreground">{egreso.quienPagaNombre || '-'}</TableCell>
-                                                        <TableCell className="py-1.5 px-1.5 sm:px-3 text-xs text-right whitespace-nowrap">
-                                                            <span className="font-bold text-foreground block">${egreso.monto.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                                                            {(comS > 0 || prop > 0) && (
-                                                                <span className="text-[10px] text-muted-foreground lg:hidden block">
-                                                                    {comS > 0 && `Com: $${comS.toLocaleString('es-MX')}`} {prop > 0 && `· Prop: $${prop.toLocaleString('es-MX')}`}
-                                                                </span>
-                                                            )}
-                                                        </TableCell>
-                                                        <TableCell className="py-1.5 px-1 sm:px-3 text-right">
-                                                            {!egreso.id.startsWith('comm-') && (
-                                                                <div className="flex gap-0.5 sm:gap-1 justify-end items-center">
-                                                                    <button type="button" className="text-muted-foreground hover:text-foreground transition-colors p-1" onClick={() => handleOpenEditEgreso(egreso)} title="Editar egreso">
-                                                                        <Edit className="h-3.5 w-3.5" />
-                                                                    </button>
-                                                                    <button type="button" className="text-muted-foreground hover:text-red-400 transition-colors p-1" onClick={() => setEgresoToDelete(egreso)} title="Eliminar egreso">
-                                                                        <Trash2 className="h-3.5 w-3.5" />
-                                                                    </button>
-                                                                </div>
-                                                            )}
-                                                        </TableCell>
-                                                    </TableRow>
-                                                );
-                                            })
-                                        )}
-                                    </TableBody>
-                                </Table>
-                                {calculatedEgresos.length > 0 && (
-                                    <div className="flex flex-row items-center justify-between gap-2 p-2.5 sm:p-3 border-t border-border/40 w-full">
-                                        <div className="flex items-center gap-1 sm:gap-2">
-                                            <span className="text-[11px] text-muted-foreground sm:hidden">Filas:</span>
-                                            <span className="text-xs text-muted-foreground hidden sm:inline">Resultados por página</span>
-                                            <Select
-                                                value={`${egresosPerPage}`}
-                                                onValueChange={(value) => {
-                                                    setEgresosPerPage(Number(value));
+                            {/* Controles derechos: Buscador (en Egresos), Nuevo Egreso y Colapsar */}
+                            <div className="flex items-center justify-end gap-2 w-full sm:w-auto">
+                                {activeLedgerTab === 'egresos' && !isLedgerCollapsed && (
+                                    <div className="relative flex-1 sm:flex-initial sm:w-56">
+                                        <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                        <Input
+                                            value={egresosSearch}
+                                            onChange={(e) => {
+                                                setEgresosSearch(e.target.value);
+                                                setEgresosPage(1);
+                                            }}
+                                            placeholder="Buscar concepto o persona..."
+                                            className="h-8 pl-8 pr-7 text-xs bg-background border-border/60 rounded-lg"
+                                        />
+                                        {egresosSearch && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setEgresosSearch('');
                                                     setEgresosPage(1);
                                                 }}
+                                                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-foreground transition-colors"
+                                                aria-label="Limpiar búsqueda"
                                             >
-                                                <SelectTrigger className="h-7 w-[54px] sm:w-[65px] text-xs px-1.5 bg-background">
-                                                    <SelectValue placeholder={egresosPerPage} />
-                                                </SelectTrigger>
-                                                <SelectContent className="border-2 border-blue-500 rounded-xl shadow-[0_10px_30px_rgba(59,130,246,0.18)] bg-[#151b2e] text-white p-1">
-                                                    <SelectItem value="10" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">10</SelectItem>
-                                                    <SelectItem value="20" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">20</SelectItem>
-                                                    <SelectItem value="50" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">50</SelectItem>
-                                                </SelectContent>
-                                            </Select>
-                                        </div>
-                                        <div className="text-[11px] sm:text-xs font-medium text-muted-foreground text-center">
-                                            <span className="hidden sm:inline">Página </span><span className="sm:hidden">Pág. </span>{egresosPage} de {totalEgresosPages}
-                                        </div>
-                                        <div className="flex items-center gap-1">
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                className="h-7 px-1.5 sm:px-2 text-xs"
-                                                onClick={() => setEgresosPage(prev => Math.max(prev - 1, 1))}
-                                                disabled={egresosPage === 1}
-                                            >
-                                                <ChevronLeft className="h-3.5 w-3.5" />
-                                                <span className="hidden sm:inline ml-1">Anterior</span>
-                                            </Button>
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                className="h-7 px-1.5 sm:px-2 text-xs"
-                                                onClick={() => setEgresosPage(prev => Math.min(prev + 1, totalEgresosPages))}
-                                                disabled={egresosPage === totalEgresosPages}
-                                            >
-                                                <span className="hidden sm:inline mr-1">Siguiente</span>
-                                                <ChevronRight className="h-3.5 w-3.5" />
-                                            </Button>
-                                        </div>
+                                                <X className="h-3.5 w-3.5" />
+                                            </button>
+                                        )}
                                     </div>
                                 )}
-                            </CardContent>
-                        )}
-                    </Card>
-                </div>
+                                <Button
+                                    type="button"
+                                    variant="alfa"
+                                    size="sm"
+                                    className="h-8 px-3 text-xs font-semibold rounded-lg shrink-0 cursor-pointer"
+                                    onClick={() => {
+                                        setEditingEgreso(null);
+                                        setIsEgresoModalOpen(true);
+                                    }}
+                                >
+                                    <PlusCircle className="h-3.5 w-3.5 mr-1.5" />
+                                    <span>Nuevo egreso</span>
+                                </Button>
+                                <button
+                                    type="button"
+                                    className="text-slate-400 hover:text-foreground transition-colors p-1 shrink-0 cursor-pointer"
+                                    onClick={() => setIsLedgerCollapsed(!isLedgerCollapsed)}
+                                    title={isLedgerCollapsed ? 'Expandir sección' : 'Colapsar sección'}
+                                >
+                                    {isLedgerCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
+                                </button>
+                            </div>
+                        </div>
+                    </CardHeader>
+
+                    {!isLedgerCollapsed && (
+                        <CardContent className="p-0">
+                            {activeLedgerTab === 'ingresos' ? (
+                                <>
+                                    <div className="overflow-x-auto">
+                                        <Table>
+                                            <TableHeader>
+                                                <TableRow className="h-8 bg-muted/30 hover:bg-muted/30 border-b border-border/60">
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleIngresosSort('fecha')}>
+                                                            Fecha {ingresosSortConfig.key === 'fecha' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleIngresosSort('efectivo')}>
+                                                            Efectivo {ingresosSortConfig.key === 'efectivo' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleIngresosSort('tarjeta')}>
+                                                            Tarjeta {ingresosSortConfig.key === 'tarjeta' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleIngresosSort('transferencia')}>
+                                                            Transferencia {ingresosSortConfig.key === 'transferencia' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleIngresosSort('pagos_en_linea')}>
+                                                            En línea {ingresosSortConfig.key === 'pagos_en_linea' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground text-right whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center justify-end gap-1 text-xs text-muted-foreground transition-colors w-full" onClick={() => handleIngresosSort('total')}>
+                                                            Total venta {ingresosSortConfig.key === 'total' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                </TableRow>
+                                            </TableHeader>
+                                            <TableBody>
+                                                {isLoading ? (
+                                                    <TableRow className="h-9">
+                                                        <TableCell colSpan={6} className="text-center py-4">
+                                                            <Loader2 className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+                                                        </TableCell>
+                                                    </TableRow>
+                                                ) : dailyIncome.length === 0 ? (
+                                                    <TableRow className="h-9">
+                                                        <TableCell colSpan={6} className="text-center py-4 text-xs text-muted-foreground">
+                                                            No hay ingresos registrados para {capitalize(monthName)}.
+                                                        </TableCell>
+                                                    </TableRow>
+                                                ) : (
+                                                    paginatedIncomes.map((ingreso, i) => (
+                                                        <TableRow key={i} className="h-9 hover:bg-muted/30 transition-colors border-b border-border/40">
+                                                            <TableCell className="py-1.5 px-3 text-xs whitespace-nowrap font-medium text-foreground">{ingreso.fecha.split('-').reverse().join('/')}</TableCell>
+                                                            <TableCell className="py-1.5 px-3 text-xs font-sans text-foreground/90 whitespace-nowrap">${Number(ingreso.efectivo || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                                                            <TableCell className="py-1.5 px-3 text-xs font-sans text-foreground/90 whitespace-nowrap">${Number(ingreso.tarjeta || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                                                            <TableCell className="py-1.5 px-3 text-xs font-sans text-foreground/90 whitespace-nowrap">${Number(ingreso.transferencia || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                                                            <TableCell className="py-1.5 px-3 text-xs font-sans text-foreground/90 whitespace-nowrap">${Number(ingreso.pagos_en_linea || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                                                            <TableCell className="py-1.5 px-3 text-xs font-sans font-semibold text-foreground text-right whitespace-nowrap">${Number(ingreso.total || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                                                        </TableRow>
+                                                    ))
+                                                )}
+                                            </TableBody>
+                                        </Table>
+                                    </div>
+                                    {dailyIncome.length > 0 && (
+                                        <div className="flex flex-row items-center justify-between gap-2 p-2.5 sm:p-3 border-t border-border/40 w-full">
+                                            <div className="flex items-center gap-1 sm:gap-2">
+                                                <span className="text-[11px] text-muted-foreground sm:hidden">Filas:</span>
+                                                <span className="text-xs text-muted-foreground hidden sm:inline">Resultados por página</span>
+                                                <Select
+                                                    value={`${incomesPerPage}`}
+                                                    onValueChange={(value) => {
+                                                        setIncomesPerPage(Number(value));
+                                                        setIncomesPage(1);
+                                                    }}
+                                                >
+                                                    <SelectTrigger className="h-7 w-[54px] sm:w-[65px] text-xs px-1.5 bg-background">
+                                                        <SelectValue placeholder={incomesPerPage} />
+                                                    </SelectTrigger>
+                                                    <SelectContent className="border-2 border-blue-500 rounded-xl shadow-[0_10px_30px_rgba(59,130,246,0.18)] bg-[#151b2e] text-white p-1">
+                                                        <SelectItem value="10" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">10</SelectItem>
+                                                        <SelectItem value="20" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">20</SelectItem>
+                                                        <SelectItem value="50" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">50</SelectItem>
+                                                    </SelectContent>
+                                                </Select>
+                                            </div>
+                                            <div className="text-[11px] sm:text-xs font-medium text-muted-foreground text-center">
+                                                <span className="hidden sm:inline">Página </span><span className="sm:hidden">Pág. </span>{incomesPage} de {totalIncomesPages}
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <Button
+                                                    variant="outline"
+                                                    size="sm"
+                                                    className="h-7 px-1.5 sm:px-2 text-xs"
+                                                    onClick={() => setIncomesPage(p => Math.max(1, p - 1))}
+                                                    disabled={incomesPage === 1}
+                                                >
+                                                    <ChevronLeft className="h-3.5 w-3.5" />
+                                                    <span className="hidden sm:inline ml-1">Anterior</span>
+                                                </Button>
+                                                <Button
+                                                    variant="outline"
+                                                    size="sm"
+                                                    className="h-7 px-1.5 sm:px-2 text-xs"
+                                                    onClick={() => setIncomesPage(p => Math.min(totalIncomesPages, p + 1))}
+                                                    disabled={incomesPage === totalIncomesPages}
+                                                >
+                                                    <span className="hidden sm:inline mr-1">Siguiente</span>
+                                                    <ChevronRight className="h-3.5 w-3.5" />
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </>
+                            ) : (
+                                <>
+                                    <div className="overflow-x-auto">
+                                        <Table>
+                                            <TableHeader>
+                                                <TableRow className="h-8 bg-muted/30 hover:bg-muted/30 border-b border-border/60">
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('fecha')}>
+                                                            Fecha {egresosSortConfig.key === 'fecha' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('concepto')}>
+                                                            Concepto {egresosSortConfig.key === 'concepto' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('aQuien')}>
+                                                            A quién se entrega {egresosSortConfig.key === 'aQuien' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('comisionServicios')}>
+                                                            Com. Servicio {egresosSortConfig.key === 'comisionServicios' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('comisionProductos')}>
+                                                            Com. Producto {egresosSortConfig.key === 'comisionProductos' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('propina')}>
+                                                            Propina {egresosSortConfig.key === 'propina' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('comentarios')}>
+                                                            Comentarios {egresosSortConfig.key === 'comentarios' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center gap-1 text-xs text-muted-foreground transition-colors" onClick={() => handleEgresosSort('quienPagaNombre')}>
+                                                            Pagado por {egresosSortConfig.key === 'quienPagaNombre' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="py-1 px-3 text-xs font-semibold text-muted-foreground text-right whitespace-nowrap">
+                                                        <button type="button" className="hover:text-foreground font-medium flex items-center justify-end gap-1 text-xs text-muted-foreground transition-colors w-full" onClick={() => handleEgresosSort('monto')}>
+                                                            Total {egresosSortConfig.key === 'monto' && <ArrowUpDown className="h-3 w-3" />}
+                                                        </button>
+                                                    </TableHead>
+                                                    <TableHead className="w-[72px] text-right py-1 px-3 text-xs font-semibold text-muted-foreground"></TableHead>
+                                                </TableRow>
+                                            </TableHeader>
+                                            <TableBody>
+                                                {isLoading ? (
+                                                    <TableRow className="h-9"><TableCell colSpan={10} className="text-center py-4"><Loader2 className="mx-auto h-5 w-5 animate-spin text-muted-foreground" /></TableCell></TableRow>
+                                                ) : filteredEgresos.length === 0 ? (
+                                                    <TableRow className="h-9">
+                                                        <TableCell colSpan={10} className="text-center py-4 text-xs text-muted-foreground">
+                                                            {egresosSearch.trim() ? 'No se encontraron egresos con ese filtro.' : 'No hay egresos registrados.'}
+                                                        </TableCell>
+                                                    </TableRow>
+                                                ) : (
+                                                    paginatedEgresos.map((egreso: any) => {
+                                                        const comS = egreso.displayComS;
+                                                        const comP = egreso.displayComP;
+                                                        const prop = egreso.displayProp;
+                                                        const commentClean = egreso.displayComment;
+
+                                                        return (
+                                                            <TableRow key={egreso.id} className="h-9 hover:bg-muted/30 transition-colors border-b border-border/40">
+                                                                <TableCell className="py-1.5 px-3 text-xs whitespace-nowrap text-muted-foreground font-medium">
+                                                                    {egreso.fecha instanceof Timestamp ? format(egreso.fecha.toDate(), 'dd/MM HH:mm') : (egreso.fecha ? format(new Date(egreso.fecha), 'dd/MM HH:mm') : '-')}
+                                                                </TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs font-medium text-foreground whitespace-nowrap">
+                                                                    {egreso.concepto}
+                                                                </TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs text-foreground/90 whitespace-nowrap">
+                                                                    {getNameFromId(egreso.aQuien)}
+                                                                </TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs font-sans font-medium text-muted-foreground whitespace-nowrap">
+                                                                    {comS > 0 ? `$${comS.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '-'}
+                                                                </TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs font-sans font-medium text-muted-foreground whitespace-nowrap">
+                                                                    {comP > 0 ? `$${comP.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '-'}
+                                                                </TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs font-sans font-medium text-muted-foreground whitespace-nowrap">
+                                                                    {prop > 0 ? `$${prop.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '-'}
+                                                                </TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs text-muted-foreground max-w-[240px] truncate" title={commentClean || ''}>
+                                                                    {commentClean || '-'}
+                                                                </TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs text-muted-foreground whitespace-nowrap">
+                                                                    {egreso.quienPagaNombre || '-'}
+                                                                </TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-xs font-sans font-semibold text-foreground text-right whitespace-nowrap">
+                                                                    ${egreso.monto.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                                </TableCell>
+                                                                <TableCell className="py-1.5 px-3 text-right whitespace-nowrap">
+                                                                    {!egreso.id.startsWith('comm-') && (
+                                                                        <div className="flex gap-1 justify-end items-center">
+                                                                            <button type="button" className="text-slate-400 hover:text-foreground transition-colors p-1 cursor-pointer" onClick={() => handleOpenEditEgreso(egreso)} title="Editar egreso">
+                                                                                <Edit className="h-4 w-4" />
+                                                                            </button>
+                                                                            <button type="button" className="text-slate-400 hover:text-red-400 transition-colors p-1 cursor-pointer" onClick={() => setEgresoToDelete(egreso)} title="Eliminar egreso">
+                                                                                <Trash2 className="h-4 w-4" />
+                                                                            </button>
+                                                                        </div>
+                                                                    )}
+                                                                </TableCell>
+                                                            </TableRow>
+                                                        );
+                                                    })
+                                                )}
+                                            </TableBody>
+                                        </Table>
+                                    </div>
+                                    {filteredEgresos.length > 0 && (
+                                        <div className="flex flex-row items-center justify-between gap-2 p-2.5 sm:p-3 border-t border-border/40 w-full">
+                                            <div className="flex items-center gap-1 sm:gap-2">
+                                                <span className="text-[11px] text-muted-foreground sm:hidden">Filas:</span>
+                                                <span className="text-xs text-muted-foreground hidden sm:inline">Resultados por página</span>
+                                                <Select
+                                                    value={`${egresosPerPage}`}
+                                                    onValueChange={(value) => {
+                                                        setEgresosPerPage(Number(value));
+                                                        setEgresosPage(1);
+                                                    }}
+                                                >
+                                                    <SelectTrigger className="h-7 w-[54px] sm:w-[65px] text-xs px-1.5 bg-background">
+                                                        <SelectValue placeholder={egresosPerPage} />
+                                                    </SelectTrigger>
+                                                    <SelectContent className="border-2 border-blue-500 rounded-xl shadow-[0_10px_30px_rgba(59,130,246,0.18)] bg-[#151b2e] text-white p-1">
+                                                        <SelectItem value="10" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">10</SelectItem>
+                                                        <SelectItem value="20" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">20</SelectItem>
+                                                        <SelectItem value="50" className="text-xs rounded-lg text-white hover:text-white focus:text-white focus:bg-white/10 cursor-pointer">50</SelectItem>
+                                                    </SelectContent>
+                                                </Select>
+                                            </div>
+                                            <div className="text-[11px] sm:text-xs font-medium text-muted-foreground text-center">
+                                                <span className="hidden sm:inline">Página </span><span className="sm:hidden">Pág. </span>{egresosPage} de {totalEgresosPages}
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                                <Button
+                                                    variant="outline"
+                                                    size="sm"
+                                                    className="h-7 px-1.5 sm:px-2 text-xs"
+                                                    onClick={() => setEgresosPage(prev => Math.max(prev - 1, 1))}
+                                                    disabled={egresosPage === 1}
+                                                >
+                                                    <ChevronLeft className="h-3.5 w-3.5" />
+                                                    <span className="hidden sm:inline ml-1">Anterior</span>
+                                                </Button>
+                                                <Button
+                                                    variant="outline"
+                                                    size="sm"
+                                                    className="h-7 px-1.5 sm:px-2 text-xs"
+                                                    onClick={() => setEgresosPage(prev => Math.min(prev + 1, totalEgresosPages))}
+                                                    disabled={egresosPage === totalEgresosPages}
+                                                >
+                                                    <span className="hidden sm:inline mr-1">Siguiente</span>
+                                                    <ChevronRight className="h-3.5 w-3.5" />
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </>
+                            )}
+                        </CardContent>
+                    )}
+                </Card>
 
                 <div className="mt-6">
                     <Card className="rounded-2xl border border-border/60 shadow-sm bg-card/60 backdrop-blur-sm overflow-hidden">

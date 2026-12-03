@@ -298,23 +298,15 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
         const nextCashRetainedMap: Record<string, { name: string; amount: number }> = {};
 
         filteredSales.forEach(sale => {
-            // Las recargas de Saldo Pase Alfa no generan comisión (la comisión se paga al consumir el servicio real)
-            if (sale.tipo_venta === 'recarga_monedero' || String(sale.id || '').startsWith('topup_')) {
-                return;
-            }
-            // Strict check: Commissions are ONLY for fully paid sales
-            if (sale.pago_estado === 'deposit_paid' || sale.pago_estado === 'Pago Parcial' || sale.pago_estado === 'Pendiente') {
-                return;
-            }
-            const walletCovered = Number((sale as any).pago_monedero || sale.detalle_pago_combinado?.monedero || 0);
-            const totalCovered = (sale.monto_pagado_real || 0) + (sale.anticipoPagado || 0) + Number((sale as any).descuento_alfacoins || 0) + walletCovered;
-            if (sale.pago_estado !== 'Pagado' && (sale.total - totalCovered) > 1) {
+            // Strict check: Ignore unpaid or partial deposit records
+            if (sale.pago_estado === 'deposit_paid' || sale.pago_estado === 'Pago Parcial' || sale.pago_estado === 'Pendiente' || sale.pago_estado === 'Cancelado') {
                 return;
             }
 
-            // Sucursal Automatizada (Sin Recepcionista): Rastrear efectivo cobrado en estación individual por barbero
+            // Sucursal Automatizada (Sin Recepcionista): Rastrear SIEMPRE efectivo cobrado en estación individual por barbero
+            // (incluyendo recargas en efectivo de Saldo Pase Alfa, para que se entreguen en el corte semanal aunque no generen comisión)
             const retainedCash = Number(sale.efectivo_retenido_barbero || 0);
-            if (retainedCash > 0 && sale.cobrado_por_barbero_id) {
+            if (retainedCash > 0 && sale.cobrado_por_barbero_id && sale.pago_estado === 'Pagado') {
                 const collectorId = sale.cobrado_por_barbero_id;
                 if (activeFilters.professional === 'todos' || activeFilters.professional === collectorId) {
                     const collectorProf = professionalMap.get(collectorId);
@@ -326,20 +318,65 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
                 }
             }
 
+            // Las recargas de Saldo Pase Alfa no generan comisión al barbero (la comisión se paga al consumir el servicio real)
+            if (sale.tipo_venta === 'recarga_monedero' || String(sale.id || '').startsWith('topup_')) {
+                return;
+            }
+            const walletCovered = Number((sale as any).pago_monedero || sale.detalle_pago_combinado?.monedero || 0);
+            const totalCovered = (sale.monto_pagado_real || 0) + (sale.anticipoPagado || 0) + Number((sale as any).descuento_alfacoins || 0) + walletCovered;
+            if (sale.pago_estado !== 'Pagado' && (sale.total - totalCovered) > 1) {
+                return;
+            }
+
             const client = clientsMap.get(sale.cliente_id);
             const clientName = client ? `${client.nombre} ${client.apellido || ''}`.trim() : (sale.cliente_nombre || 'Cliente desconocido');
 
-            const saleBenefitId = String((sale as any).beneficio_aplicado?.id || '').toLowerCase();
-            const saleBenefitTitle = String((sale as any).beneficio_aplicado?.titulo || '').toLowerCase();
-            const saleBenefitFolio = String((sale as any).beneficio_aplicado?.folio || '').toUpperCase();
+            const rawBenefit = (sale as any).beneficio_aplicado;
+            const saleLoyaltySnap = (sale as any).lealtad_aplicada || {};
+            const saleBenefitId = String(
+                (typeof rawBenefit === 'object' && rawBenefit ? rawBenefit.id || rawBenefit.benefitId : '') ||
+                saleLoyaltySnap.beneficio_id ||
+                ''
+            ).toLowerCase();
+            const saleBenefitTitle = String(
+                typeof rawBenefit === 'string'
+                    ? rawBenefit
+                    : (rawBenefit?.titulo || rawBenefit?.benefitTitle || '')
+            ).toLowerCase();
+            const saleBenefitFolio = String(
+                (typeof rawBenefit === 'object' && rawBenefit ? rawBenefit.folio : '') ||
+                (sale as any).beneficio_folio ||
+                saleLoyaltySnap.beneficio_folio ||
+                ''
+            ).toUpperCase();
+
             const isFreeCutSale =
+                Boolean(saleLoyaltySnap.corte_gratis_canjeado) ||
                 saleBenefitId === 'decimo_corte' ||
                 saleBenefitId === 'corte_gratis' ||
                 saleBenefitFolio.startsWith('VA-CORTE-') ||
                 saleBenefitTitle.includes('décimo') ||
                 saleBenefitTitle.includes('decimo') ||
+                saleBenefitTitle.includes('décima') ||
+                saleBenefitTitle.includes('decima') ||
                 saleBenefitTitle.includes('corte gratis');
+
+            const isBirthdaySale =
+                Boolean(saleLoyaltySnap.is_birthday_applied) ||
+                saleBenefitId === 'regalo_cumpleanos' ||
+                saleBenefitId.includes('cumple') ||
+                saleBenefitFolio.startsWith('VA-CUMPLE-') ||
+                saleBenefitTitle.includes('cumple');
+
+            const isVipCourtesySale =
+                Boolean(saleLoyaltySnap.is_vip_monthly_courtesy_applied) ||
+                saleBenefitId === 'cortesia_vip_mensual' ||
+                saleBenefitFolio.startsWith('VA-VIP-MES-') ||
+                saleBenefitTitle.includes('cortesía mensual') ||
+                saleBenefitTitle.includes('cortesia mensual');
+
             const isReferralBenefitSale =
+                Boolean(saleLoyaltySnap.is_referral_applied) ||
                 saleBenefitId === 'invita_amigo' ||
                 saleBenefitFolio.startsWith('VA-REF-') ||
                 saleBenefitTitle.includes('invita') ||
@@ -356,11 +393,8 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
                 const itemPrice = item.subtotal || item.precio || 0;
                 const itemDiscount = item.descuento?.monto || 0;
 
-                // 1. Real money collected (what should be shown in "Venta")
+                // 1. Real money collected (what should be shown in "Venta" without inflating cash drawer)
                 const realSaleAmount = itemPrice - itemDiscount;
-
-                // 2. Base for commission calculation (depends on setting)
-                const commissionBaseAmount = discountsAffectCommissions ? realSaleAmount : itemPrice;
 
                 let commissionConfig = null;
                 let itemName = item.nombre;
@@ -378,23 +412,58 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
                     commissionConfig = professional?.comisionesPorProducto?.[product.id] || product.commission || professional.defaultCommission;
                 }
 
-                if (commissionConfig) {
-                    const commissionAmount = commissionConfig.type === '%'
-                        ? commissionBaseAmount * (commissionConfig.value / 100)
-                        : commissionConfig.value;
-
-                    const isFreeCutItem =
-                        isFreeCutSale &&
+                const isFreeCutItem =
+                    Boolean((item as any).freeCutDiscountApplied) ||
+                    (isFreeCutSale &&
                         item.tipo === 'servicio' &&
                         itemDiscount > 0 &&
                         (
                             String(itemName || '').toLowerCase().includes('corte') ||
                             String(item.nombre || '').toLowerCase().includes('corte')
-                        );
+                        ));
+
+                const isBirthdayCourtesyItem =
+                    Boolean((item as any).birthdayDiscountApplied) ||
+                    (isBirthdaySale && itemDiscount > 0);
+
+                const isVipCourtesyItem =
+                    Boolean((item as any).vipMonthlyCourtesyItem) ||
+                    (isVipCourtesySale &&
+                        item.tipo === 'servicio' &&
+                        itemDiscount > 0 &&
+                        (
+                            String(itemName || '').toLowerCase().includes('barba') ||
+                            String(item.nombre || '').toLowerCase().includes('barba')
+                        ));
+
+                // Política Oficial VATOS ALFA: En cortesías oficiales del Pase Alfa (10.° Corte Gratis,
+                // Regalo de Cumpleaños y Barba Express VIP), la casa absorbe la cortesía y el barbero
+                // recibe su comisión íntegra sobre el valor regular del servicio.
+                const isOfficialClubCourtesyItem =
+                    isFreeCutItem || isBirthdayCourtesyItem || isVipCourtesyItem;
+
+                // 2. Base for commission calculation
+                const commissionBaseAmount = isOfficialClubCourtesyItem
+                    ? itemPrice
+                    : (discountsAffectCommissions ? realSaleAmount : itemPrice);
+
+                if (commissionConfig) {
+                    const commissionAmount = commissionConfig.type === '%'
+                        ? commissionBaseAmount * (commissionConfig.value / 100)
+                        : commissionConfig.value;
+
                     const isReferralItem =
                         isReferralBenefitSale &&
                         item.tipo === 'servicio' &&
                         itemDiscount > 0;
+
+                    const resolvedBenefitLabel = isBirthdayCourtesyItem
+                        ? 'Cumpleaños Pase Alfa'
+                        : isVipCourtesyItem
+                        ? 'Cortesía VIP'
+                        : isReferralItem
+                        ? 'Invita a un Amigo'
+                        : undefined;
 
                     commissionRows.push({
                         professionalId: professional.id,
@@ -404,14 +473,16 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
                         itemType: item.tipo,
                         saleAmount: realSaleAmount,
                         commissionAmount: commissionAmount,
-                        commissionPercentage: commissionConfig.type === '%' ? commissionConfig.value : (realSaleAmount > 0 ? (commissionAmount / realSaleAmount) * 100 : 0),
+                        commissionPercentage: commissionConfig.type === '%'
+                            ? commissionConfig.value
+                            : (commissionBaseAmount > 0 ? (commissionAmount / commissionBaseAmount) * 100 : 0),
                         discountDetails: (item.descuento && itemDiscount > 0) ? {
                             value: item.descuento.valor,
                             type: item.descuento.tipo,
                             amount: item.descuento.monto
                         } : undefined,
                         ...(isFreeCutItem ? { isFreeCut: true } : {}),
-                        ...(isReferralItem ? { benefitLabel: 'Invita a un Amigo' } : {})
+                        ...(resolvedBenefitLabel ? { benefitLabel: resolvedBenefitLabel } : {})
                     });
                 }
             });

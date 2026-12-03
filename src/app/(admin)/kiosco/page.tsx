@@ -43,10 +43,12 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  Wallet,
   X,
   Zap,
 } from 'lucide-react';
 import { db, functions, httpsCallable } from '@/lib/firebase-client';
+import { getClientWalletBalance } from '@/lib/wallet-config';
 import { useAuth } from '@/contexts/firebase-auth-context';
 import { useLocal } from '@/contexts/local-context';
 import { useFirestoreQuery } from '@/hooks/use-firestore';
@@ -61,6 +63,9 @@ import {
   escalateKioskHelpToCentral,
   finalizeSmartSaleLoyalty,
   getQrImageUrl,
+  getSmartCartItemPricing,
+  getSmartCartTotals,
+  hydrateSmartCartItemsFromReservation,
   isAutomatedBranch,
   notifyClientCheckInInApp,
   notifyClientDigitalReceiptInApp,
@@ -70,6 +75,14 @@ import {
   type BarberRealtimeAvailability,
   type SmartCartItem,
 } from '@/lib/smart-branch';
+import {
+  DEFAULT_COINS_CONFIG,
+  DEFAULT_DECIMA_CONFIG,
+  evaluateClientAlfaTier,
+  formatJuntosDaysEs,
+  type AlfaCoinsConfig,
+  type DecimaCorteConfig,
+} from '@/lib/benefit-security';
 import type {
   Client,
   Local,
@@ -150,9 +163,21 @@ function KioskContent() {
   const [selectedTip, setSelectedTip] = useState<number>(0);
   const [customTipStr, setCustomTipStr] = useState<string>('');
   const [showCustomTip, setShowCustomTip] = useState(false);
+  const [verifiedAppClientId, setVerifiedAppClientId] = useState<string | null>(null);
+  const [useKioskWallet, setUseKioskWallet] = useState<boolean>(false);
+  const [useKioskAlfaCoins, setUseKioskAlfaCoins] = useState<boolean>(false);
+  const [useKioskFreeCut, setUseKioskFreeCut] = useState<boolean>(false);
+  const [kioskFreeCutFolio, setKioskFreeCutFolio] = useState<string | null>(null);
+  const [kioskManualQrCode, setKioskManualQrCode] = useState<string>('');
   const [isProcessingCheckout, setIsProcessingCheckout] = useState(false);
   const [pendingTerminalSaleId, setPendingTerminalSaleId] = useState<string | null>(null);
   const terminalUnsubRef = useRef<(() => void) | null>(null);
+
+  // Configuración dinámica de Pase Alfa en Kiosco
+  const [coinsConfig, setCoinsConfig] = useState<AlfaCoinsConfig>(DEFAULT_COINS_CONFIG);
+  const [decimaConfig, setDecimaConfig] = useState<DecimaCorteConfig>(DEFAULT_DECIMA_CONFIG);
+  const [nivelesConfig, setNivelesConfig] = useState<any>(null);
+  const [targetStampsConfig, setTargetStampsConfig] = useState<number>(10);
 
   // Success summary
   const [completionInfo, setCompletionInfo] = useState<{
@@ -250,6 +275,27 @@ function KioskContent() {
     return () => {
       mounted = false;
     };
+  }, []);
+
+  // Suscripción a configuración dinámica de Pase Alfa (AlfaCoins, 10.° Corte, Sellos)
+  useEffect(() => {
+    const unsub = onSnapshot(doc(db, 'configuracion', 'pase_alfa'), (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      if (d?.coins_config) {
+        setCoinsConfig({ ...DEFAULT_COINS_CONFIG, ...d.coins_config });
+      }
+      if (d?.decima_config) {
+        setDecimaConfig({ ...DEFAULT_DECIMA_CONFIG, ...d.decima_config });
+      }
+      if (d?.niveles_config) {
+        setNivelesConfig(d.niveles_config);
+      }
+      if (d?.sellosRequeridos) {
+        setTargetStampsConfig(Number(d.sellosRequeridos) || 10);
+      }
+    });
+    return () => unsub();
   }, []);
 
   // Suscripción en tiempo real a reservas, bloqueos y jornadas especiales de HOY
@@ -359,6 +405,12 @@ function KioskContent() {
     setSelectedTip(0);
     setCustomTipStr('');
     setShowCustomTip(false);
+    setVerifiedAppClientId(null);
+    setUseKioskWallet(false);
+    setUseKioskAlfaCoins(false);
+    setUseKioskFreeCut(false);
+    setKioskFreeCutFolio(null);
+    setKioskManualQrCode('');
     setIsProcessingCheckout(false);
     setPendingTerminalSaleId(null);
     setCompletionInfo(null);
@@ -459,7 +511,7 @@ function KioskContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isQrScanOpen]);
 
-  // Procesar lectura de QR en Check-in o Walk-in
+  // Procesar lectura de QR o código temporal de la App en Check-in, Walk-in o Checkout
   const handleQrDecoded = async (decodedText: string) => {
     const res = await resolveClientFromQrOrInput({
       db,
@@ -471,14 +523,76 @@ function KioskContent() {
       playSmartChime('alert');
       toast({
         variant: 'destructive',
-        title: 'Código QR no reconocido',
-        description: res.error || 'Intenta ingresando tu número telefónico.',
+        title: 'Código no reconocido',
+        description: res.error || 'Verifica tu código QR o ingresa tu número telefónico.',
       });
       return;
     }
 
+    // Caso A: Desbloqueo antifraude desde la pantalla de Checkout
+    if (step === 'checkout' && activeClient) {
+      if (!res.isAppQrVerified) {
+        playSmartChime('alert');
+        toast({
+          variant: 'destructive',
+          title: 'QR o Código Temporal Oficial Requerido',
+          description:
+            'Para usar Saldo Pase Alfa, AlfaCoins o tu 10.° Corte en Kiosco, escanea el QR de tu App o escribe tu código temporal (VA-PASE-... / VA-CORTE-...).',
+        });
+        return;
+      }
+      if (res.client.id !== activeClient.id) {
+        playSmartChime('alert');
+        toast({
+          variant: 'destructive',
+          title: 'El código pertenece a otra cuenta',
+          description: `Este Pase Alfa pertenece a ${res.client.nombre}, pero la cita actual está a nombre de ${activeClient.nombre}.`,
+        });
+        return;
+      }
+
+      setVerifiedAppClientId(res.client.id);
+      setActiveClient(res.client);
+      if (getClientWalletBalance(res.client) > 0) {
+        setUseKioskWallet(true);
+      }
+      if (res.detectedBenefit?.benefitId === 'decimo_corte') {
+        setUseKioskFreeCut(true);
+        setKioskFreeCutFolio(res.detectedBenefit.folio);
+      }
+      setKioskManualQrCode('');
+      playSmartChime('payment_ok');
+      toast({
+        title: '¡App Verificada con Éxito!',
+        description: 'Tus beneficios Pase Alfa (Saldo, AlfaCoins y Cortesías) quedaron desbloqueados.',
+      });
+      return;
+    }
+
+    // Caso B: Identificación inicial en Check-in o Walk-in
+    if (res.isAppQrVerified) {
+      setVerifiedAppClientId(res.client.id);
+      setUseKioskWallet(getClientWalletBalance(res.client) > 0);
+      if (res.detectedBenefit?.benefitId === 'decimo_corte') {
+        setUseKioskFreeCut(true);
+        setKioskFreeCutFolio(res.detectedBenefit.folio);
+      }
+    } else {
+      setVerifiedAppClientId(null);
+      setUseKioskWallet(false);
+      setUseKioskAlfaCoins(false);
+      setUseKioskFreeCut(false);
+      setKioskFreeCutFolio(null);
+    }
+
+    setKioskManualQrCode('');
+
     if (flowMode === 'checkin') {
-      findTodayReservationForClientOrPhone(res.client, res.parsedPhone || res.client.telefono);
+      findTodayReservationForClientOrPhone(
+        res.client,
+        res.parsedPhone || res.client.telefono,
+        Boolean(res.isAppQrVerified)
+      );
     } else {
       setActiveClient(res.client);
       setWalkinPhone(String(res.client.telefono || '').replace(/\D/g, '').slice(-10));
@@ -486,13 +600,26 @@ function KioskContent() {
       setWalkinLastName(res.client.apellido || '');
       toast({
         title: `¡Hola, ${res.client.nombre}!`,
-        description: 'Tu Pase Alfa quedó vinculado a tu visita.',
+        description: res.isAppQrVerified
+          ? 'Tu App Pase Alfa quedó verificada para esta visita.'
+          : 'Tu perfil quedó vinculado a tu visita.',
       });
     }
   };
 
   // Buscar cita de HOY para Check-in
-  const findTodayReservationForClientOrPhone = (matchedClient: Client | null, rawDigits: string) => {
+  const findTodayReservationForClientOrPhone = (
+    matchedClient: Client | null,
+    rawDigits: string,
+    preserveQrVerification = false
+  ) => {
+    if (!preserveQrVerification) {
+      setVerifiedAppClientId(null);
+      setUseKioskWallet(false);
+      setUseKioskAlfaCoins(false);
+      setUseKioskFreeCut(false);
+      setKioskFreeCutFolio(null);
+    }
     const cleanInput = rawDigits.replace(/\D/g, '');
     if (!matchedClient && cleanInput.length < 4) {
       toast({
@@ -558,32 +685,86 @@ function KioskContent() {
     setStep('checkout');
   };
 
+  const isKioskAppVerified = useMemo(
+    () => Boolean(activeClient && verifiedAppClientId && verifiedAppClientId === activeClient.id),
+    [activeClient, verifiedAppClientId]
+  );
+
+  const kioskFreeCutStatus = useMemo(() => {
+    const requiredPaidStamps = Math.max(1, targetStampsConfig === 10 ? 9 : targetStampsConfig);
+    const hasStamps = Boolean(
+      activeClient &&
+        isClientWithApp(activeClient) &&
+        (activeClient.corte_gratis_disponible ||
+          Number(activeClient.cortes_acumulados || 0) >= requiredPaidStamps)
+    );
+    const allowedDays =
+      Array.isArray(decimaConfig.dias_semana) && decimaConfig.dias_semana.length > 0
+        ? decimaConfig.dias_semana
+        : [1, 2, 3, 4, 5];
+    const dayOk = allowedDays.includes(currentTime.getDay());
+    const apptOk = decimaConfig.exigir_cita_previa === false || flowMode === 'checkin';
+    const activeOk = decimaConfig.activo !== false;
+
+    return {
+      hasStamps,
+      dayOk,
+      apptOk,
+      activeOk,
+      allowedDaysLabel: formatJuntosDaysEs(allowedDays),
+      canApply: hasStamps && dayOk && apptOk && activeOk,
+    };
+  }, [activeClient, targetStampsConfig, decimaConfig, currentTime, flowMode]);
+
   // Cálculo del carrito y saldo a pagar en Checkout
   const checkoutSummary = useMemo(() => {
-    if (flowMode === 'checkin' && activeReservation) {
-      const rawItems = Array.isArray(activeReservation.items) && activeReservation.items.length > 0
-        ? activeReservation.items.map((it: any) => ({
-            id: it.id || 'srv',
-            nombre: it.nombre || it.servicio || activeReservation.servicio || 'Servicio',
-            precio: Number(it.precio ?? it.precio_unitario ?? activeReservation.precio ?? 0),
-            cantidad: Number(it.cantidad || 1),
-            tipo: (it.tipo || 'servicio') as 'servicio' | 'producto',
-            barbero_id: it.barbero_id || activeReservation.barbero_id,
-            duracion: Number(it.duracion || 30),
-          }))
-        : [
-            {
-              id: 'srv_reserva',
-              nombre: activeReservation.servicio || 'Servicio Reservado',
-              precio: Number(activeReservation.precio ?? activeReservation.total ?? 0),
-              cantidad: 1,
-              tipo: 'servicio' as const,
-              barbero_id: activeReservation.barbero_id,
-              duracion: 30,
-            },
-          ];
+    const applyFreeCutIfEligible = (baseList: SmartCartItem[]) => {
+      if (!isKioskAppVerified || !useKioskFreeCut || !kioskFreeCutStatus.canApply) {
+        return { items: baseList, freeCutApplied: false, freeCutDiscountMxn: 0 };
+      }
+      let applied = false;
+      let freeDiscountMxn = 0;
+      const mapped = baseList.map((it) => {
+        if (applied || it.tipo !== 'servicio') return it;
+        const srvObj = activeServices.find((s) => s.id === it.id);
+        const cat = String(srvObj?.category || '').toLowerCase();
+        const nm = String(it.nombre || '').toLowerCase();
+        const isPkg =
+          Boolean((srvObj as any)?.isPackage) ||
+          cat.includes('paquete') ||
+          nm.includes('paquete') ||
+          nm.includes('ritual');
+        const isHaircut = nm.includes('corte') && !nm.includes('barba');
+        if (isPkg || !isHaircut) return it;
+        applied = true;
+        const unitPrice = Number(it.precio || 0);
+        freeDiscountMxn = unitPrice;
+        return {
+          ...it,
+          freeCutDiscountApplied: true,
+          descuento: {
+            valor: unitPrice,
+            tipo: 'monto' as const,
+            monto: unitPrice,
+          },
+        };
+      });
+      return { items: mapped, freeCutApplied: applied, freeCutDiscountMxn: freeDiscountMxn };
+    };
 
-      const subtotal = rawItems.reduce((acc, i) => acc + i.precio * i.cantidad, 0);
+    if (flowMode === 'checkin' && activeReservation) {
+      const kioskTier = activeClient ? evaluateClientAlfaTier(activeClient, nivelesConfig) : null;
+      const hydrated = hydrateSmartCartItemsFromReservation({
+        reservation: activeReservation,
+        fallbackBarberId: activeReservation.barbero_id,
+        allServices: activeServices,
+        tierProductDiscountPct: Number(kioskTier?.productDiscountPct || 0),
+      });
+      const { items: finalItems, freeCutApplied, freeCutDiscountMxn } = applyFreeCutIfEligible(
+        hydrated.items
+      );
+      const totals = getSmartCartTotals(finalItems);
+      const subtotal = totals.netTotal;
       const isDepositUnpaid =
         activeReservation.pago_estado === 'pendiente_anticipo' ||
         activeReservation.pago_estado === 'pending_payment' ||
@@ -592,12 +773,13 @@ function KioskContent() {
 
       const alreadyPaid = isDepositUnpaid
         ? 0
-        : Number(
-            activeReservation.monto_pagado_real ??
-              activeReservation.monto_pagado ??
-              activeReservation.anticipoPagado ??
-              activeReservation.anticipo_pagado ??
-              (activeReservation.pago_estado === 'Pagado' ? subtotal : 0)
+        : Math.max(
+            Number(activeReservation.anticipo_pagado || 0),
+            Number(activeReservation.anticipoPagado || 0),
+            Number(activeReservation.monto_pagado || 0),
+            Number((activeReservation as any).pagado_con_monedero || 0),
+            Number(activeReservation.monto_pagado_real || 0),
+            activeReservation.pago_estado === 'Pagado' ? subtotal : 0
           );
 
       const pendingBalance =
@@ -607,7 +789,12 @@ function KioskContent() {
 
       const barber = branchProfessionals.find((b) => b.id === activeReservation.barbero_id) || null;
       return {
-        items: rawItems as SmartCartItem[],
+        items: finalItems,
+        grossSubtotal: totals.grossSubtotal,
+        itemDiscountsTotal: totals.itemDiscountsTotal,
+        freeCutApplied,
+        freeCutDiscountMxn,
+        initialAppliedBenefit: hydrated.initialAppliedBenefit,
         subtotal,
         alreadyPaid,
         pendingBalance,
@@ -621,7 +808,7 @@ function KioskContent() {
     // Walk-in
     const targetAvail = resolvedSlot || realtimeAvailability.firstAvailable;
     const barber = targetAvail?.barber || branchProfessionals[0] || null;
-    const items: SmartCartItem[] = selectedServicesList.map((s) => ({
+    const rawWalkinItems: SmartCartItem[] = selectedServicesList.map((s) => ({
       id: s.id,
       nombre: s.name,
       precio: Number(s.price) || 0,
@@ -630,13 +817,19 @@ function KioskContent() {
       barbero_id: barber?.id || '',
       duracion: Number(s.durationPorProfesional?.[barber?.id || ''] ?? s.duration) || 30,
     }));
-    const subtotal = items.reduce((acc, i) => acc + i.precio * i.cantidad, 0);
+    const { items: finalItems, freeCutApplied, freeCutDiscountMxn } = applyFreeCutIfEligible(rawWalkinItems);
+    const totals = getSmartCartTotals(finalItems);
 
     return {
-      items,
-      subtotal,
+      items: finalItems,
+      grossSubtotal: totals.grossSubtotal,
+      itemDiscountsTotal: totals.itemDiscountsTotal,
+      freeCutApplied,
+      freeCutDiscountMxn,
+      initialAppliedBenefit: null as any,
+      subtotal: totals.netTotal,
       alreadyPaid: 0,
-      pendingBalance: subtotal,
+      pendingBalance: totals.netTotal,
       barber,
       horaInicio: targetAvail?.earliestStartStr || format(currentTime, 'HH:mm'),
       horaFin: targetAvail?.estimatedEndStr || format(currentTime, 'HH:mm'),
@@ -645,11 +838,17 @@ function KioskContent() {
   }, [
     flowMode,
     activeReservation,
+    activeClient,
+    nivelesConfig,
+    activeServices,
     branchProfessionals,
     resolvedSlot,
     realtimeAvailability.firstAvailable,
     selectedServicesList,
     currentTime,
+    isKioskAppVerified,
+    useKioskFreeCut,
+    kioskFreeCutStatus.canApply,
   ]);
 
   const effectiveTipAmount = useMemo(() => {
@@ -669,19 +868,24 @@ function KioskContent() {
       throw new Error('Faltan datos del cliente o barbero para registrar tu turno.');
     }
 
-    const resItems = checkoutSummary.items.map((it) => ({
-      id: it.id,
-      nombre: it.nombre,
-      servicio: it.nombre,
-      tipo: it.tipo,
-      barbero_id: checkoutSummary.barber!.id,
-      precio: it.precio,
-      subtotal: it.precio * it.cantidad,
-      duracion: it.duracion || 30,
-      cantidad: it.cantidad,
-      pagado_en_kiosco: paidUpfront,
-      bloqueado_kiosco: true,
-    }));
+    const resItems = checkoutSummary.items.map((it) => {
+      const pricing = getSmartCartItemPricing(it);
+      return {
+        id: it.id,
+        nombre: it.nombre,
+        servicio: it.nombre,
+        tipo: it.tipo,
+        barbero_id: checkoutSummary.barber!.id,
+        precio: it.precio,
+        subtotal: pricing.gross,
+        ...(pricing.discountObj ? { descuento: pricing.discountObj } : {}),
+        ...(it.freeCutDiscountApplied ? { freeCutDiscountApplied: true } : {}),
+        duracion: it.duracion || 30,
+        cantidad: it.cantidad,
+        pagado_en_kiosco: paidUpfront,
+        bloqueado_kiosco: true,
+      };
+    });
 
     const newResPayload = cleanFirestoreObject({
       cliente_id: activeClient.id,
@@ -720,9 +924,237 @@ function KioskContent() {
     return docRef.id;
   };
 
-  // Opción 1: Pagar AHORA en Kiosco con Terminal Point Smart
+  const kioskClientWallet = useMemo(() => {
+    if (!activeClient || !isClientWithApp(activeClient)) return 0;
+    return getClientWalletBalance(activeClient);
+  }, [activeClient]);
+
+  const kioskClientCoins = useMemo(() => {
+    if (!activeClient || !isClientWithApp(activeClient) || coinsConfig.activo === false) return 0;
+    return Math.max(
+      0,
+      Math.floor(
+        Number(
+          activeClient.alfaCoins ??
+            (activeClient as any).alfa_coins ??
+            activeClient.puntosLealtad ??
+            activeClient.puntos ??
+            0
+        )
+      )
+    );
+  }, [activeClient, coinsConfig.activo]);
+
+  const kioskMinCoinsRequired = Math.max(1, Number(coinsConfig.minimo_canje_coins || 100));
+  const activeKioskTier = useMemo(
+    () => (activeClient ? evaluateClientAlfaTier(activeClient, nivelesConfig) : null),
+    [activeClient, nivelesConfig]
+  );
+
+  const kioskCoinsRedemption = useMemo(() => {
+    if (
+      !isKioskAppVerified ||
+      !useKioskAlfaCoins ||
+      coinsConfig.activo === false ||
+      kioskClientCoins < kioskMinCoinsRequired ||
+      checkoutSummary.pendingBalance <= 0
+    ) {
+      return { coinsUsed: 0, discountMxn: 0 };
+    }
+    const coinVal = Number(activeKioskTier?.coinValue || 0.03);
+    const maxPct = Math.min(100, Math.max(1, Number(coinsConfig.tope_descuento_pct || 50)));
+    const eligibleSubtotal = checkoutSummary.items.reduce((acc, it) => {
+      if (coinsConfig.aplicable_en === 'servicios' && it.tipo !== 'servicio') return acc;
+      if (coinsConfig.aplicable_en === 'productos' && it.tipo !== 'producto') return acc;
+      return acc + getSmartCartItemPricing(it).net;
+    }, 0);
+    const maxDiscountByRule = Math.min(
+      checkoutSummary.pendingBalance,
+      Math.round(eligibleSubtotal * (maxPct / 100) * 100) / 100
+    );
+    if (maxDiscountByRule <= 0 || coinVal <= 0) return { coinsUsed: 0, discountMxn: 0 };
+
+    const maxCoinsNeeded = Math.floor(maxDiscountByRule / coinVal);
+    const coinsUsed = Math.min(kioskClientCoins, maxCoinsNeeded);
+    if (coinsUsed < kioskMinCoinsRequired) return { coinsUsed: 0, discountMxn: 0 };
+    const discountMxn = Math.min(
+      checkoutSummary.pendingBalance,
+      Math.round(coinsUsed * coinVal * 100) / 100
+    );
+    return { coinsUsed, discountMxn };
+  }, [
+    isKioskAppVerified,
+    useKioskAlfaCoins,
+    coinsConfig,
+    activeKioskTier?.coinValue,
+    kioskClientCoins,
+    kioskMinCoinsRequired,
+    checkoutSummary.pendingBalance,
+    checkoutSummary.items,
+  ]);
+
+  const kioskWalletToApply = useMemo(() => {
+    if (!isKioskAppVerified || !useKioskWallet || kioskClientWallet <= 0) return 0;
+    const afterCoins = Math.max(
+      0,
+      Math.round((checkoutSummary.pendingBalance - kioskCoinsRedemption.discountMxn) * 100) / 100
+    );
+    return Math.max(0, Math.min(kioskClientWallet, afterCoins));
+  }, [
+    isKioskAppVerified,
+    useKioskWallet,
+    kioskClientWallet,
+    checkoutSummary.pendingBalance,
+    kioskCoinsRedemption.discountMxn,
+  ]);
+
+  const kioskRemainingAfterWallet = useMemo(() => {
+    return Math.max(
+      0,
+      Math.round(
+        (checkoutSummary.pendingBalance - kioskCoinsRedemption.discountMxn - kioskWalletToApply) * 100
+      ) / 100
+    );
+  }, [checkoutSummary.pendingBalance, kioskCoinsRedemption.discountMxn, kioskWalletToApply]);
+
+  // Opción 1: Pagar AHORA en Kiosco (100% Cortesía / AlfaCoins / Saldo Pase Alfa ó Combinado / Terminal Point Smart)
   const handlePayAtKioskWithTerminal = async () => {
     if (!currentLocal || !activeClient || !checkoutSummary.barber) return;
+
+    const appliedBenefitPayload = checkoutSummary.freeCutApplied
+      ? {
+          folio: kioskFreeCutFolio || `VA-CORTE-${Date.now().toString().slice(-6)}`,
+          benefitId: 'decimo_corte',
+          benefitTitle: '10.° Corte Gratis (La Décima Va por la Casa)',
+        }
+      : (checkoutSummary.initialAppliedBenefit || null);
+
+    const is100PercentCoveredDigital =
+      (checkoutSummary.freeCutApplied ||
+        kioskCoinsRedemption.discountMxn > 0 ||
+        kioskWalletToApply > 0) &&
+      kioskRemainingAfterWallet <= 0 &&
+      effectiveTipAmount <= 0;
+
+    if (is100PercentCoveredDigital) {
+      setIsProcessingCheckout(true);
+      try {
+        const resId = await ensureReservationCreatedForCheckout(true);
+        const zeroPayMethod =
+          kioskWalletToApply > 0
+            ? 'monedero'
+            : checkoutSummary.freeCutApplied
+              ? 'cortesia'
+              : 'alfacoins';
+
+        const { saleId } = await createSmartSaleRecord({
+          db,
+          local: currentLocal,
+          client: activeClient,
+          cartItems: checkoutSummary.items,
+          paymentMethod: zeroPayMethod,
+          pagoEstadoInitial: 'Pagado',
+          origin: 'kiosco',
+          tipAmount: 0,
+          tipMethod: 'monedero',
+          anticipoPagado: checkoutSummary.alreadyPaid,
+          walletAmountUsed: kioskWalletToApply,
+          alfaCoinsToUse: kioskCoinsRedemption.coinsUsed,
+          pointsDiscount: kioskCoinsRedemption.discountMxn,
+          appliedBenefit: appliedBenefitPayload,
+          reservationId: resId,
+          staffUserId: user?.uid || 'kiosco',
+          staffUserName: `Kiosco ${currentLocal.name}`,
+          allServices: activeServices,
+        });
+
+        const loyaltyRes = await finalizeSmartSaleLoyalty({
+          db,
+          client: activeClient,
+          cartItems: checkoutSummary.items,
+          saleTotal: 0,
+          anticipoPagado: checkoutSummary.alreadyPaid,
+          walletAmountUsed: kioskWalletToApply,
+          alfaCoinsToUse: kioskCoinsRedemption.coinsUsed,
+          pointsDiscount: kioskCoinsRedemption.discountMxn,
+          appliedBenefit: appliedBenefitPayload,
+          localName: currentLocal.name,
+          saleId,
+          allServices: activeServices,
+        });
+
+        const bName = checkoutSummary.barber?.publicName || checkoutSummary.barber?.name || 'tu barbero';
+
+        await notifyClientCheckInInApp({
+          db,
+          client: activeClient,
+          localName: currentLocal.name,
+          barberName: bName,
+          stationNumber: checkoutSummary.barber?.numeroEstacion,
+          paidAtKiosk: true,
+          totalAmount: checkoutSummary.subtotal,
+          reservationId: resId,
+        });
+
+        const methodParts: string[] = [];
+        if (checkoutSummary.freeCutApplied) methodParts.push('10.° Corte Gratis');
+        if (kioskCoinsRedemption.discountMxn > 0) {
+          methodParts.push(`${kioskCoinsRedemption.coinsUsed} AlfaCoins (-$${formatMoney(kioskCoinsRedemption.discountMxn)})`);
+        }
+        if (kioskWalletToApply > 0) {
+          methodParts.push(`Saldo Pase Alfa ($${formatMoney(kioskWalletToApply)})`);
+        }
+
+        await notifyClientDigitalReceiptInApp({
+          db,
+          client: activeClient,
+          localName: currentLocal.name,
+          barberName: bName,
+          items: checkoutSummary.items.map((i) => ({
+            nombre: i.nombre,
+            cantidad: i.cantidad,
+            subtotal: getSmartCartItemPricing(i).net,
+          })),
+          totalPaid: kioskWalletToApply,
+          tipAmount: 0,
+          paymentMethodLabel: `${methodParts.join(' + ')} en Kiosco`,
+          stampsAdded: loyaltyRes.stampsAdded,
+          currentStamps: loyaltyRes.currentStamps,
+          targetStamps: loyaltyRes.targetStamps,
+          coinsEarned: loyaltyRes.coinsEarned,
+          saleId,
+          reservationId: resId,
+        });
+
+        playSmartChime('payment_ok');
+        setIsProcessingCheckout(false);
+        setCompletionInfo({
+          clientName: activeClient.nombre,
+          barberName: bName,
+          stationNumber: checkoutSummary.barber?.numeroEstacion,
+          horaInicio: checkoutSummary.horaInicio,
+          waitMinutes: checkoutSummary.waitMinutes,
+          paidAtKiosk: true,
+          totalAmount: kioskWalletToApply,
+          tipAmount: 0,
+          stampsAdded: loyaltyRes.stampsAdded,
+          coinsEarned: loyaltyRes.coinsEarned,
+          hasApp: isClientWithApp(activeClient),
+        });
+        setStep('success');
+      } catch (err: any) {
+        console.error('Error cobrando con Saldo Pase Alfa en Kiosco:', err);
+        setIsProcessingCheckout(false);
+        playSmartChime('alert');
+        toast({
+          variant: 'destructive',
+          title: 'Error al aplicar beneficio Pase Alfa',
+          description: err?.message || 'Intenta nuevamente.',
+        });
+      }
+      return;
+    }
+
     if (!activeTerminalId) {
       toast({
         variant: 'destructive',
@@ -735,7 +1167,7 @@ function KioskContent() {
     setIsProcessingCheckout(true);
     try {
       const resId = await ensureReservationCreatedForCheckout(false);
-      const amountToCharge = Math.round((checkoutSummary.pendingBalance + effectiveTipAmount) * 100) / 100;
+      const amountToCharge = Math.round((kioskRemainingAfterWallet + effectiveTipAmount) * 100) / 100;
 
       const { saleId } = await createSmartSaleRecord({
         db,
@@ -748,6 +1180,10 @@ function KioskContent() {
         tipAmount: effectiveTipAmount,
         tipMethod: 'mercadopago',
         anticipoPagado: checkoutSummary.alreadyPaid,
+        walletAmountUsed: kioskWalletToApply,
+        alfaCoinsToUse: kioskCoinsRedemption.coinsUsed,
+        pointsDiscount: kioskCoinsRedemption.discountMxn,
+        appliedBenefit: appliedBenefitPayload,
         reservationId: resId,
         staffUserId: user?.uid || 'kiosco',
         staffUserName: `Kiosco ${currentLocal.name}`,
@@ -790,22 +1226,27 @@ function KioskContent() {
           await updateDoc(doc(db, 'ventas', saleId), {
             pago_estado: 'Pagado',
             saldo_pendiente: 0,
-            monto_pagado_real: checkoutSummary.pendingBalance,
+            monto_pagado_real: kioskRemainingAfterWallet,
           }).catch(() => {});
 
-          const lockedItems = checkoutSummary.items.map((it) => ({
-            id: it.id,
-            nombre: it.nombre,
-            servicio: it.nombre,
-            tipo: it.tipo,
-            barbero_id: checkoutSummary.barber!.id,
-            precio: it.precio,
-            subtotal: it.precio * it.cantidad,
-            duracion: it.duracion || 30,
-            cantidad: it.cantidad,
-            pagado_en_kiosco: true,
-            bloqueado_kiosco: true,
-          }));
+          const lockedItems = checkoutSummary.items.map((it) => {
+            const pricing = getSmartCartItemPricing(it);
+            return {
+              id: it.id,
+              nombre: it.nombre,
+              servicio: it.nombre,
+              tipo: it.tipo,
+              barbero_id: checkoutSummary.barber!.id,
+              precio: it.precio,
+              subtotal: pricing.gross,
+              ...(pricing.discountObj ? { descuento: pricing.discountObj } : {}),
+              ...(it.freeCutDiscountApplied ? { freeCutDiscountApplied: true } : {}),
+              duracion: it.duracion || 30,
+              cantidad: it.cantidad,
+              pagado_en_kiosco: true,
+              bloqueado_kiosco: true,
+            };
+          });
 
           await updateDoc(
             doc(db, 'reservas', resId),
@@ -814,7 +1255,7 @@ function KioskContent() {
               checkin_en: serverTimestamp(),
               pago_estado: 'Pagado',
               monto_pagado: checkoutSummary.subtotal,
-              monto_pagado_real: checkoutSummary.subtotal,
+              monto_pagado_real: kioskRemainingAfterWallet,
               saldo_pendiente: 0,
               kiosco_venta_id: saleId,
               items: lockedItems,
@@ -833,8 +1274,13 @@ function KioskContent() {
             db,
             client: activeClient,
             cartItems: checkoutSummary.items,
-            saleTotal: checkoutSummary.pendingBalance,
+            saleTotal: kioskRemainingAfterWallet,
             anticipoPagado: checkoutSummary.alreadyPaid,
+            walletAmountUsed: kioskWalletToApply,
+            alfaCoinsToUse: kioskCoinsRedemption.coinsUsed,
+            pointsDiscount: kioskCoinsRedemption.discountMxn,
+            appliedBenefit: appliedBenefitPayload,
+            localName: currentLocal.name,
             saleId,
             allServices: activeServices,
           });
@@ -2059,12 +2505,37 @@ function KioskContent() {
 
               {/* Desglose de servicios */}
               <div className="space-y-2">
-                {checkoutSummary.items.map((item, idx) => (
-                  <div key={`${item.id}-${idx}`} className="flex items-center justify-between text-xs sm:text-sm font-sans">
-                    <span className="text-slate-200 font-medium">{item.nombre}</span>
-                    <span className="text-white font-semibold">${formatMoney(item.precio * item.cantidad)}</span>
-                  </div>
-                ))}
+                {checkoutSummary.items.map((item, idx) => {
+                  const pricing = getSmartCartItemPricing(item);
+                  return (
+                    <div key={`${item.id}-${idx}`} className="flex items-center justify-between text-xs sm:text-sm font-sans gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-slate-200 font-medium">{item.nombre}</span>
+                        {item.freeCutDiscountApplied ? (
+                          <Badge variant="outline" className="border-blue-400/50 bg-blue-500/20 text-blue-200 text-[10px] py-0 px-1.5">
+                            10.° Corte Gratis
+                          </Badge>
+                        ) : item.referralDiscountApplied ? (
+                          <Badge variant="outline" className="border-blue-400/50 bg-blue-500/20 text-blue-200 text-[10px] py-0 px-1.5">
+                            Invita a un Amigo
+                          </Badge>
+                        ) : pricing.discountAmount > 0 ? (
+                          <Badge variant="outline" className="border-blue-400/50 bg-blue-500/20 text-blue-200 text-[10px] py-0 px-1.5">
+                            Descuento aplicado
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {pricing.discountAmount > 0 && (
+                          <span className="text-slate-500 line-through text-xs">
+                            ${formatMoney(pricing.gross)}
+                          </span>
+                        )}
+                        <span className="text-white font-semibold">${formatMoney(pricing.net)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
                 {checkoutSummary.alreadyPaid > 0 && (
                   <div className="flex items-center justify-between text-xs font-sans text-blue-400 pt-1 border-t border-slate-800/70">
                     <span>Anticipo / Pago previo abonado</span>
@@ -2073,8 +2544,151 @@ function KioskContent() {
                 )}
               </div>
 
+              {/* Candado Antifraude Kiosco: Verificación obligatoria de posesión de App para usar Saldo, AlfaCoins o 10.° Corte */}
+              {isClientWithApp(activeClient) &&
+                !isKioskAppVerified &&
+                (kioskClientWallet > 0 ||
+                  kioskClientCoins >= kioskMinCoinsRequired ||
+                  kioskFreeCutStatus.hasStamps) &&
+                (checkoutSummary.pendingBalance > 0 || checkoutSummary.freeCutApplied) && (
+                  <div className="rounded-xl border border-blue-500/50 bg-gradient-to-r from-[#132042] to-[#0f1933] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <ShieldCheck className="h-5 w-5 text-blue-400 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <p className="text-xs sm:text-sm font-bold text-white">
+                          Protección Pase Alfa: Verifica tu App para usar tus beneficios
+                        </p>
+                        <p className="text-[11px] text-slate-300 font-sans">
+                          {kioskClientWallet > 0 ? `Saldo: $${formatMoney(kioskClientWallet)} MXN • ` : ''}
+                          {kioskClientCoins >= kioskMinCoinsRequired ? `${kioskClientCoins} AlfaCoins • ` : ''}
+                          {kioskFreeCutStatus.hasStamps ? '10.° Corte desbloqueado • ' : ''}
+                          Escanea el QR de tu App para activarlos aquí.
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="alfa"
+                      size="sm"
+                      onClick={() => setIsQrScanOpen(true)}
+                      className="h-9 px-3.5 text-xs font-bold shrink-0 gap-1.5"
+                    >
+                      <QrCode className="h-4 w-4 text-white" />
+                      Verificar con QR / Código
+                    </Button>
+                  </div>
+                )}
+
+              {/* Beneficio 10.° Corte Gratis (Cuando la App ya fue verificada) */}
+              {isKioskAppVerified && kioskFreeCutStatus.hasStamps && (
+                <div className="rounded-xl border border-blue-500/40 bg-blue-600/10 p-3.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Scissors className="h-5 w-5 text-blue-400 shrink-0" />
+                    <div>
+                      <p className="text-xs sm:text-sm font-bold text-white">
+                        10.° Corte Gratis — La Décima va por la Casa
+                      </p>
+                      <p className="text-[11px] text-slate-300 font-sans">
+                        {!kioskFreeCutStatus.activeOk
+                          ? 'Beneficio temporalmente en mantenimiento.'
+                          : !kioskFreeCutStatus.dayOk
+                            ? `Válido únicamente ${kioskFreeCutStatus.allowedDaysLabel}. Se conserva intacto para tu próxima cita.`
+                            : !kioskFreeCutStatus.apptOk
+                              ? 'Requiere cita previa agendada en la App.'
+                              : checkoutSummary.freeCutApplied
+                                ? `Aplicado (-$${formatMoney(checkoutSummary.freeCutDiscountMxn)} MXN en tu Corte de cabello)`
+                                : useKioskFreeCut
+                                  ? 'Aplica únicamente sobre servicio de Corte de cabello individual (no paquetes).'
+                                  : 'Toca para canjear tu 10.° Corte Gratis en esta cita'}
+                      </p>
+                    </div>
+                  </div>
+                  {kioskFreeCutStatus.canApply && (
+                    <button
+                      type="button"
+                      onClick={() => setUseKioskFreeCut((prev) => !prev)}
+                      className={cn(
+                        'px-3 py-1.5 rounded-lg border text-xs font-bold shrink-0 transition-all',
+                        useKioskFreeCut
+                          ? 'border-blue-400 bg-blue-600 text-white'
+                          : 'border-slate-700 bg-[#131c33] text-slate-300'
+                      )}
+                    >
+                      {useKioskFreeCut ? '✓ Aplicado' : 'Canjear 10.° Corte'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Canje de AlfaCoins en Kiosco (Cuando la App ya fue verificada) */}
+              {isKioskAppVerified &&
+                checkoutSummary.pendingBalance > 0 &&
+                coinsConfig.activo !== false &&
+                kioskClientCoins >= kioskMinCoinsRequired && (
+                  <div className="rounded-xl border border-blue-500/40 bg-blue-600/10 p-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <Coins className="h-5 w-5 text-blue-400 shrink-0" />
+                      <div>
+                        <p className="text-xs sm:text-sm font-bold text-white">
+                          Tus AlfaCoins disponibles: {kioskClientCoins.toLocaleString()} Coins
+                        </p>
+                        <p className="text-[11px] text-slate-300 font-sans">
+                          {useKioskAlfaCoins && kioskCoinsRedemption.discountMxn > 0
+                            ? `Se canjean ${kioskCoinsRedemption.coinsUsed} Coins (-$${formatMoney(kioskCoinsRedemption.discountMxn)} MXN • tope ${coinsConfig.tope_descuento_pct || 50}%)`
+                            : `Equivalen hasta $${formatMoney(kioskClientCoins * Number(activeKioskTier?.coinValue || 0.03))} MXN (tope ${coinsConfig.tope_descuento_pct || 50}%)`}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setUseKioskAlfaCoins((prev) => !prev)}
+                      className={cn(
+                        'px-3 py-1.5 rounded-lg border text-xs font-bold shrink-0 transition-all',
+                        useKioskAlfaCoins
+                          ? 'border-blue-400 bg-blue-600 text-white'
+                          : 'border-slate-700 bg-[#131c33] text-slate-300'
+                      )}
+                    >
+                      {useKioskAlfaCoins ? '✓ Coins Aplicados' : 'Usar AlfaCoins'}
+                    </button>
+                  </div>
+                )}
+
+              {/* Tarjeta de Saldo Pase Alfa en Kiosco (Cuando la App ya fue verificada) */}
+              {isKioskAppVerified && checkoutSummary.pendingBalance > 0 && kioskClientWallet > 0 && (
+                <div className="rounded-xl border border-blue-500/40 bg-blue-600/10 p-3.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Wallet className="h-5 w-5 text-blue-400 shrink-0" />
+                    <div>
+                      <p className="text-xs sm:text-sm font-bold text-white">
+                        Tu Saldo Pase Alfa disponible: ${formatMoney(kioskClientWallet)} MXN
+                      </p>
+                      <p className="text-[11px] text-slate-300 font-sans">
+                        {useKioskWallet && kioskWalletToApply > 0
+                          ? kioskRemainingAfterWallet <= 0
+                            ? `Cubre el 100% restante ($${formatMoney(kioskWalletToApply)} MXN)`
+                            : `Se descuentan $${formatMoney(kioskWalletToApply)} MXN y solo pagas $${formatMoney(kioskRemainingAfterWallet)} MXN en terminal`
+                          : 'Toca para aplicar tu Saldo Pase Alfa en esta visita'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUseKioskWallet((prev) => !prev)}
+                    className={cn(
+                      'px-3 py-1.5 rounded-lg border text-xs font-bold shrink-0 transition-all',
+                      useKioskWallet
+                        ? 'border-blue-400 bg-blue-600 text-white'
+                        : 'border-slate-700 bg-[#131c33] text-slate-300'
+                    )}
+                  >
+                    {useKioskWallet ? '✓ Saldo Aplicado' : 'Usar mi Saldo'}
+                  </button>
+                </div>
+              )}
+
               {/* Selector de propina opcional si va a pagar aquí en Kiosco */}
-              {checkoutSummary.pendingBalance > 0 && (
+              {(checkoutSummary.pendingBalance > 0 || checkoutSummary.freeCutApplied) && (
                 <div className="rounded-xl border border-slate-800 bg-[#0b1120] p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
@@ -2134,22 +2748,32 @@ function KioskContent() {
               <div className="flex items-center justify-between pt-3 border-t border-slate-800">
                 <div>
                   <span className="text-xs text-slate-400 block">
-                    {checkoutSummary.pendingBalance <= 0 ? 'Servicio ya liquidado' : 'Total a pagar hoy'}
+                    {checkoutSummary.pendingBalance <= 0 && !checkoutSummary.freeCutApplied
+                      ? 'Servicio ya liquidado'
+                      : 'Total a pagar hoy'}
                   </span>
-                  {isClientWithApp(activeClient) && checkoutSummary.pendingBalance > 0 && (
+                  {isClientWithApp(activeClient) && (checkoutSummary.pendingBalance > 0 || checkoutSummary.freeCutApplied) && (
                     <span className="text-[11px] text-[#C5A880] font-semibold flex items-center gap-1 mt-0.5">
                       <Award className="h-3.5 w-3.5 text-[#C5A880]" />
-                      Acredita sello Pase Alfa + AlfaCoins automáticamente
+                      {checkoutSummary.freeCutApplied
+                        ? 'Canjea tu 10.° Corte Gratis y reinicia tu tarjeta Pase Alfa'
+                        : 'Acredita sello Pase Alfa + AlfaCoins automáticamente'}
                     </span>
                   )}
                 </div>
                 <span className="text-2xl font-black text-white font-sans">
-                  ${formatMoney(checkoutSummary.pendingBalance + effectiveTipAmount)} MXN
+                  $
+                  {formatMoney(
+                    kioskWalletToApply > 0 && kioskRemainingAfterWallet <= 0 && effectiveTipAmount <= 0
+                      ? kioskWalletToApply
+                      : kioskRemainingAfterWallet + effectiveTipAmount
+                  )}{' '}
+                  MXN
                 </span>
               </div>
 
               {/* Botones de Acción */}
-              {checkoutSummary.pendingBalance <= 0 ? (
+              {checkoutSummary.pendingBalance <= 0 && !checkoutSummary.freeCutApplied ? (
                 <Button
                   type="button"
                   variant="alfa"
@@ -2175,10 +2799,20 @@ function KioskContent() {
                   >
                     {isProcessingCheckout ? (
                       <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    ) : kioskRemainingAfterWallet <= 0 && effectiveTipAmount <= 0 ? (
+                      <CheckCircle2 className="h-4 w-4 mr-2 text-white" />
                     ) : (
                       <CreditCard className="h-4 w-4 mr-2 text-white" />
                     )}
-                    Pagar Ahora con Tarjeta en Terminal (${formatMoney(checkoutSummary.pendingBalance + effectiveTipAmount)})
+                    {kioskRemainingAfterWallet <= 0 && effectiveTipAmount <= 0
+                      ? checkoutSummary.freeCutApplied && kioskWalletToApply <= 0
+                        ? 'Confirmar Canje de 10.° Corte Gratis y Avisar a mi Barbero'
+                        : kioskWalletToApply > 0
+                          ? `Confirmar con mi Saldo Pase Alfa ($${formatMoney(kioskWalletToApply)})`
+                          : 'Confirmar Canje con AlfaCoins y Avisar a mi Barbero'
+                      : kioskWalletToApply > 0 || kioskCoinsRedemption.discountMxn > 0 || checkoutSummary.freeCutApplied
+                        ? `Aplicar Beneficios y Pagar $${formatMoney(kioskRemainingAfterWallet + effectiveTipAmount)} en Terminal`
+                        : `Pagar Ahora con Tarjeta en Terminal ($${formatMoney(kioskRemainingAfterWallet + effectiveTipAmount)})`}
                   </Button>
 
                   <Button
@@ -2189,7 +2823,7 @@ function KioskContent() {
                     className="w-full h-11 rounded-xl border-slate-700 bg-[#131c33] hover:bg-white/10 text-slate-200 text-xs font-semibold gap-2"
                   >
                     <Banknote className="h-4 w-4 text-slate-400" />
-                    Voy a pagar en efectivo en la estación con mi barbero
+                    Voy a pagar o canjear en la estación con mi barbero
                   </Button>
                 </div>
               )}
@@ -2209,7 +2843,7 @@ function KioskContent() {
                 <p className="text-xs sm:text-sm text-slate-300">
                   Enviamos el cobro por{' '}
                   <strong className="text-white font-sans">
-                    ${formatMoney(checkoutSummary.pendingBalance + effectiveTipAmount)} MXN
+                    ${formatMoney(kioskRemainingAfterWallet + effectiveTipAmount)} MXN
                   </strong>{' '}
                   a la terminal junto a esta pantalla.
                 </p>
@@ -2333,6 +2967,41 @@ function KioskContent() {
               className="w-full min-h-[260px] rounded-xl overflow-hidden bg-black border border-slate-800"
             />
             {qrScanError && <p className="text-xs text-red-400 text-center">{qrScanError}</p>}
+
+            <div className="pt-2 border-t border-slate-800 space-y-2">
+              <Label className="text-xs font-semibold text-slate-300">
+                ¿No enfoca la cámara? Escribe el código temporal de tu App:
+              </Label>
+              <div className="flex gap-2">
+                <Input
+                  placeholder="Ej. VA-PASE-6138-1472 o VA-CORTE-..."
+                  value={kioskManualQrCode}
+                  onChange={(e) => setKioskManualQrCode(e.target.value.toUpperCase())}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && kioskManualQrCode.trim()) {
+                      stopQrScanner();
+                      setIsQrScanOpen(false);
+                      handleQrDecoded(kioskManualQrCode.trim());
+                    }
+                  }}
+                  className="h-10 text-xs font-mono uppercase bg-[#090f1d] border-slate-700 text-white"
+                />
+                <Button
+                  type="button"
+                  variant="alfa"
+                  disabled={!kioskManualQrCode.trim()}
+                  onClick={async () => {
+                    const code = kioskManualQrCode.trim();
+                    await stopQrScanner();
+                    setIsQrScanOpen(false);
+                    handleQrDecoded(code);
+                  }}
+                  className="h-10 px-4 text-xs font-bold shrink-0"
+                >
+                  Validar
+                </Button>
+              </div>
+            </div>
           </div>
         </DialogContent>
       </Dialog>

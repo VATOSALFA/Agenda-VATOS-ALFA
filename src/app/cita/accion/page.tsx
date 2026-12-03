@@ -16,12 +16,15 @@ function ActionResultContent() {
     const initialFecha = searchParams.get('fecha') || '';
     const initialHora = searchParams.get('hora') || '';
     const initialMessage = searchParams.get('message') || '';
+    const initialDepositNotice = searchParams.get('depositNotice') || '';
 
     const [status, setStatus] = useState<string | null>(initialStatus);
     const [nombre, setNombre] = useState(initialNombre);
     const [fecha, setFecha] = useState(initialFecha);
     const [hora, setHora] = useState(initialHora);
     const [message, setMessage] = useState(initialMessage);
+    const [depositNotice] = useState(initialDepositNotice);
+    const [refundSummary, setRefundSummary] = useState('');
     const [isExecuting, setIsExecuting] = useState(false);
 
     const isPendingConfirmation = status === 'pending' && Boolean(token) && (action === 'confirm' || action === 'cancel');
@@ -44,6 +47,7 @@ function ActionResultContent() {
             if (data.fecha) setFecha(data.fecha);
             if (data.hora) setHora(data.hora);
             if (data.message) setMessage(data.message);
+            if (data.refundSummary) setRefundSummary(data.refundSummary);
         } catch {
             setStatus('error');
             setMessage('No se pudo conectar con el servidor. Intenta de nuevo.');
@@ -140,6 +144,13 @@ function ActionResultContent() {
                                     )}
                                 </div>
                             )}
+                            {action === 'cancel' && depositNotice && (
+                                <div className="bg-blue-950/40 border border-blue-500/40 rounded-xl p-3.5 text-left">
+                                    <p className="text-xs text-blue-100 leading-relaxed font-medium">
+                                        {depositNotice}
+                                    </p>
+                                </div>
+                            )}
                             <Button
                                 variant={action === 'confirm' ? 'alfa' : 'destructive'}
                                 className="w-full h-11 text-sm font-bold shadow-lg"
@@ -209,6 +220,13 @@ function ActionResultContent() {
                                             <span className="text-sm">{hora} hrs</span>
                                         </div>
                                     )}
+                                </div>
+                            )}
+                            {refundSummary && (
+                                <div className="bg-blue-950/40 border border-blue-500/40 rounded-xl p-3.5 text-left">
+                                    <p className="text-xs text-blue-100 leading-relaxed font-medium">
+                                        {refundSummary}
+                                    </p>
                                 </div>
                             )}
                             <p className="text-xs text-slate-400">Si deseas reagendar en otra fecha, puedes hacerlo cuando gustes.</p>

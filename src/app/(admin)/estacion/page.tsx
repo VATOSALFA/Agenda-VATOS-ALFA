@@ -6,9 +6,11 @@ import {
   collection,
   doc,
   getDoc,
+  increment,
   onSnapshot,
   query,
   serverTimestamp,
+  setDoc,
   Timestamp,
   updateDoc,
   where,
@@ -44,7 +46,10 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { db, functions, httpsCallable } from '@/lib/firebase-client';
+import { auth as firebaseClientAuth, db, functions, httpsCallable } from '@/lib/firebase-client';
+import { getClientWalletBalance } from '@/lib/wallet-config';
+import { WalletTopupModal } from '@/components/sales/wallet-topup-modal';
+import { QRScannerModal } from '@/components/qr/qr-scanner-modal';
 import { useAuth } from '@/contexts/firebase-auth-context';
 import { useLocal } from '@/contexts/local-context';
 import { useFirestoreQuery } from '@/hooks/use-firestore';
@@ -58,6 +63,9 @@ import {
   createSmartSaleRecord,
   finalizeSmartSaleLoyalty,
   getQrImageUrl,
+  getSmartCartItemPricing,
+  getSmartCartTotals,
+  hydrateSmartCartItemsFromReservation,
   isAutomatedBranch,
   notifyClientDigitalReceiptInApp,
   notifyClientNoShowAntiFraudInApp,
@@ -66,6 +74,13 @@ import {
   sendJanethAppNotification,
   type SmartCartItem,
 } from '@/lib/smart-branch';
+import {
+  DEFAULT_COINS_CONFIG,
+  DEFAULT_DECIMA_CONFIG,
+  evaluateClientAlfaTier,
+  type AlfaCoinsConfig,
+  type DecimaCorteConfig,
+} from '@/lib/benefit-security';
 import type {
   Client,
   Local,
@@ -172,6 +187,13 @@ function EstacionContent() {
   // Modal de Cobro en Estación
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'mercadopago' | 'efectivo' | 'transferencia'>('mercadopago');
+  const [useClientWallet, setUseClientWallet] = useState<boolean>(true);
+  const [useStationAlfaCoins, setUseStationAlfaCoins] = useState<boolean>(false);
+  const [useStationVipCourtesy, setUseStationVipCourtesy] = useState<boolean>(false);
+  const [appliedStationBenefit, setAppliedStationBenefit] = useState<any | null>(null);
+  const [isStationQrOpen, setIsStationQrOpen] = useState<boolean>(false);
+  const [isWalletTopupOpen, setIsWalletTopupOpen] = useState<boolean>(false);
+  const [walletTopupTargetClient, setWalletTopupTargetClient] = useState<Client | null>(null);
   const [tipAmount, setTipAmount] = useState<number>(0);
   const [customTipStr, setCustomTipStr] = useState<string>('');
   const [showCustomTip, setShowCustomTip] = useState(false);
@@ -179,6 +201,12 @@ function EstacionContent() {
   const [isSubmittingSale, setIsSubmittingSale] = useState(false);
   const [waitingTerminalSaleId, setWaitingTerminalSaleId] = useState<string | null>(null);
   const terminalUnsubRef = useRef<(() => void) | null>(null);
+
+  // Configuración dinámica de Pase Alfa en Estación
+  const [nivelesConfig, setNivelesConfig] = useState<any>(null);
+  const [coinsConfig, setCoinsConfig] = useState<AlfaCoinsConfig>(DEFAULT_COINS_CONFIG);
+  const [decimaConfig, setDecimaConfig] = useState<DecimaCorteConfig>(DEFAULT_DECIMA_CONFIG);
+  const [targetStampsConfig, setTargetStampsConfig] = useState<number>(10);
 
   // Modal Antifraude para Cancelar / No Asistió (requiere código de 4 dígitos + alerta a cliente en App)
   const [resForNoShow, setResForNoShow] = useState<Reservation | null>(null);
@@ -198,6 +226,19 @@ function EstacionContent() {
   useEffect(() => {
     const t = setInterval(() => setCurrentTime(new Date()), 15000);
     return () => clearInterval(t);
+  }, []);
+
+  // Configuración dinámica de Pase Alfa (Niveles, AlfaCoins, 10.° Corte)
+  useEffect(() => {
+    const unsub = onSnapshot(doc(db, 'configuracion', 'pase_alfa'), (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      if (d?.niveles_config) setNivelesConfig(d.niveles_config);
+      if (d?.coins_config) setCoinsConfig({ ...DEFAULT_COINS_CONFIG, ...d.coins_config });
+      if (d?.decima_config) setDecimaConfig({ ...DEFAULT_DECIMA_CONFIG, ...d.decima_config });
+      if (d?.sellosRequeridos) setTargetStampsConfig(Number(d.sellosRequeridos) || 10);
+    });
+    return () => unsub();
   }, []);
 
   // Sucursal activa
@@ -372,24 +413,32 @@ function EstacionContent() {
     let cardTipsEarned = 0;
 
     todayBranchSales.forEach((sale) => {
-      if (
-        (sale as any).absorbed_in_sale_id ||
-        sale.tipo_venta === 'anticipo' ||
-        sale.tipo_venta === 'recarga_monedero' ||
-        String(sale.id || '').startsWith('topup_')
-      ) {
+      if ((sale as any).absorbed_in_sale_id || sale.tipo_venta === 'anticipo') {
         return;
       }
 
-      // Efectivo retenido en la estación de este barbero
-      if (sale.cobrado_por_barbero_id === activeBarber.id) {
+      // Efectivo retenido en la estación de este barbero (incluye recargas en efectivo de Saldo Pase Alfa)
+      if (sale.cobrado_por_barbero_id === activeBarber.id && sale.pago_estado === 'Pagado') {
         cashCollectedSales += Number(sale.efectivo_retenido_barbero || 0);
       }
 
+      // Las recargas de monedero no suman comisión en el acto (se comisionan al consumir el servicio)
+      if (sale.tipo_venta === 'recarga_monedero' || String(sale.id || '').startsWith('topup_')) {
+        return;
+      }
+
       // Comisión por ítems realizados/vendidos por este barbero
-      (sale.items || []).forEach((item) => {
+      (sale.items || []).forEach((item: any) => {
         if (item.barbero_id !== activeBarber.id) return;
-        const amount = Number(item.subtotal || item.precio || 0) - Number(item.descuento?.monto || 0);
+        const grossItemAmount = Number(item.subtotal || item.precio * (item.cantidad || 1) || 0);
+        const isClubCourtesy = Boolean(
+          item.freeCutDiscountApplied ||
+            item.birthdayDiscountApplied ||
+            item.vipMonthlyCourtesyItem
+        );
+        const amount = isClubCourtesy
+          ? grossItemAmount
+          : Math.max(0, grossItemAmount - Number(item.descuento?.monto || 0));
         let cfg = activeBarber.defaultCommission;
         if (item.tipo === 'servicio') {
           const srv = serviceMap.get(item.id);
@@ -531,54 +580,67 @@ function EstacionContent() {
     }
   };
 
-  // Abrir gestor de cuenta de la cita (respeta candado antifraude en servicios originales)
+  const activeManageClient = useMemo(() => {
+    if (!selectedResForManage) return null;
+    return (
+      clients.find((c) => c.id === selectedResForManage.cliente_id) ||
+      selectedResForManage.customer ||
+      null
+    );
+  }, [selectedResForManage, clients]);
+
+  const activeManageClientTier = useMemo(() => {
+    if (!activeManageClient || !isClientWithApp(activeManageClient)) return null;
+    return evaluateClientAlfaTier(activeManageClient, nivelesConfig);
+  }, [activeManageClient, nivelesConfig]);
+
+  // Abrir gestor de cuenta de la cita (hidrata promos/referidos de App y respeta candado antifraude)
   const openManageReservationModal = (res: Reservation) => {
     if (!activeBarber) return;
-    const rawItems =
-      Array.isArray(res.items) && res.items.length > 0
-        ? res.items.map((it: any, idx: number) => ({
-            uid: `orig-${idx}-${it.id || 'srv'}`,
-            id: it.id || 'srv',
-            nombre: it.nombre || it.servicio || res.servicio || 'Servicio',
-            precio: Number(it.precio ?? it.precio_unitario ?? res.precio ?? 0),
-            cantidad: Number(it.cantidad || 1),
-            tipo: (it.tipo || 'servicio') as 'servicio' | 'producto',
-            barbero_id: it.barbero_id || activeBarber.id,
-            duracion: Number(it.duracion || 30),
-            pagado_en_kiosco: Boolean(it.pagado_en_kiosco || res.pago_estado === 'Pagado'),
-            bloqueado_kiosco: true,
-            isLockedOriginal: true,
-          }))
-        : [
-            {
-              uid: `orig-0`,
-              id: 'srv_reserva',
-              nombre: res.servicio || 'Servicio Reservado',
-              precio: Number(res.precio ?? res.total ?? 0),
-              cantidad: 1,
-              tipo: 'servicio' as const,
-              barbero_id: activeBarber.id,
-              duracion: 30,
-              pagado_en_kiosco: res.pago_estado === 'Pagado',
-              bloqueado_kiosco: true,
-              isLockedOriginal: true,
-            },
-          ];
+    const resClient = clients.find((c) => c.id === res.cliente_id) || res.customer;
+    const resTier =
+      resClient && isClientWithApp(resClient)
+        ? evaluateClientAlfaTier(resClient, nivelesConfig)
+        : null;
+    const hydrated = hydrateSmartCartItemsFromReservation({
+      reservation: res,
+      fallbackBarberId: activeBarber.id,
+      allServices,
+      tierProductDiscountPct: Number(resTier?.productDiscountPct || 0),
+    });
+    const rawItems: StationDraftItem[] = hydrated.items.map((it: SmartCartItem, idx: number) => ({
+      ...it,
+      uid: `orig-${idx}-${it.id || 'srv'}`,
+      isLockedOriginal: true,
+    }));
 
     setSelectedResForManage(res);
     setDraftItems(rawItems);
     setItemsUnlockedByAdmin(false);
+    setAppliedStationBenefit(hydrated.initialAppliedBenefit || null);
+    setUseStationAlfaCoins(false);
+    setUseStationVipCourtesy(false);
     setTipAmount(0);
     setCustomTipStr('');
     setShowCustomTip(false);
     setCashReceivedStr('');
   };
 
-  // Agregar extra (servicio adicional o producto de inventario)
+  // Agregar extra (servicio adicional o producto de inventario con descuento automático por Nivel Pase Alfa)
   const handleAddExtraItem = (entry: Service | Product, tipo: 'servicio' | 'producto') => {
     if (!activeBarber) return;
-    const precio = tipo === 'servicio' ? Number((entry as Service).price || 0) : Number((entry as Product).public_price || 0);
+    const precio =
+      tipo === 'servicio'
+        ? Number((entry as Service).price || 0)
+        : Number((entry as Product).public_price || 0);
     const nombre = tipo === 'servicio' ? (entry as Service).name : (entry as Product).nombre;
+
+    const prodDiscPct =
+      tipo === 'producto' && activeManageClientTier
+        ? Number(activeManageClientTier.productDiscountPct || 0)
+        : 0;
+    const prodDiscMonto =
+      prodDiscPct > 0 ? Math.round(precio * (prodDiscPct / 100) * 100) / 100 : 0;
 
     setDraftItems((prev) => [
       ...prev,
@@ -592,6 +654,19 @@ function EstacionContent() {
         barbero_id: activeBarber.id,
         duracion: tipo === 'servicio' ? Number((entry as Service).duration || 20) : 0,
         presentation_id: tipo === 'producto' ? (entry as Product).presentation_id : undefined,
+        ...(prodDiscMonto > 0
+          ? {
+              tierDiscountApplied: true,
+              tierProductDiscountApplied: true,
+              discountValue: prodDiscPct,
+              discountType: 'percentage' as const,
+              descuento: {
+                valor: prodDiscPct,
+                tipo: 'porcentaje' as const,
+                monto: prodDiscMonto,
+              },
+            }
+          : {}),
         pagado_en_kiosco: false,
         bloqueado_kiosco: false,
         isLockedOriginal: false,
@@ -600,6 +675,272 @@ function EstacionContent() {
     playSmartChime('tap');
     setIsAddCatalogOpen(false);
   };
+
+  // Aplicar Cortesía Mensual VIP (Barba Express Gratis 1 vez al mes para Alfa Black VIP)
+  const canApplyVipCourtesyThisMonth = useMemo(() => {
+    if (!activeManageClient || !activeManageClientTier) return false;
+    if (activeManageClientTier.tierId !== 'vip') return false;
+    const currentMonthKey = format(currentTime, 'yyyy-MM');
+    return (activeManageClient as any).ultimo_mes_cortesia_vip !== currentMonthKey;
+  }, [activeManageClient, activeManageClientTier, currentTime]);
+
+  const handleToggleStationVipCourtesy = () => {
+    if (!canApplyVipCourtesyThisMonth) return;
+    if (useStationVipCourtesy) {
+      setUseStationVipCourtesy(false);
+      setDraftItems((prev) =>
+        prev.map((it) =>
+          it.vipMonthlyCourtesyItem
+            ? { ...it, vipMonthlyCourtesyItem: false, descuento: undefined }
+            : it
+        )
+      );
+      return;
+    }
+
+    let appliedToExisting = false;
+    const updated = draftItems.map((it) => {
+      if (appliedToExisting || it.pagado_en_kiosco || it.tipo !== 'servicio') return it;
+      const nm = String(it.nombre || '').toLowerCase();
+      if (nm.includes('barba') && !nm.includes('corte') && !nm.includes('paquete') && !nm.includes('ritual')) {
+        appliedToExisting = true;
+        return {
+          ...it,
+          vipMonthlyCourtesyItem: true,
+          descuento: {
+            valor: it.precio,
+            tipo: 'monto' as const,
+            monto: it.precio,
+          },
+        };
+      }
+      return it;
+    });
+
+    if (!appliedToExisting && activeBarber) {
+      const barbaSrv =
+        allServices.find(
+          (s) =>
+            s.active &&
+            s.name.toLowerCase().includes('barba express')
+        ) ||
+        allServices.find(
+          (s) =>
+            s.active &&
+            s.name.toLowerCase().includes('barba') &&
+            !s.name.toLowerCase().includes('corte') &&
+            !s.name.toLowerCase().includes('paquete')
+        );
+      if (!barbaSrv) {
+        toast({
+          variant: 'destructive',
+          title: 'Servicio Barba Express no encontrado',
+          description: 'Agrega manualmente el servicio de Barba Express al ticket antes de aplicar la cortesía VIP.',
+        });
+        return;
+      }
+      updated.push({
+        uid: `vip-${Date.now()}`,
+        id: barbaSrv.id,
+        nombre: barbaSrv.name,
+        precio: Number(barbaSrv.price || 0),
+        cantidad: 1,
+        tipo: 'servicio',
+        barbero_id: activeBarber.id,
+        duracion: Number(barbaSrv.duration || 15),
+        vipMonthlyCourtesyItem: true,
+        descuento: {
+          valor: Number(barbaSrv.price || 0),
+          tipo: 'monto',
+          monto: Number(barbaSrv.price || 0),
+        },
+        pagado_en_kiosco: false,
+        bloqueado_kiosco: false,
+        isLockedOriginal: false,
+      });
+    }
+
+    setDraftItems(updated);
+    setUseStationVipCourtesy(true);
+    playSmartChime('payment_ok');
+    toast({
+      title: 'Cortesía Mensual VIP Aplicada',
+      description: 'Barba Express bonificada al 100% (tu comisión se paga íntegra sobre precio regular).',
+    });
+  };
+
+  // Aplicar código QR o beneficio escaneado desde la Estación del Barbero
+  const handleStationQrApplied = useCallback(
+    (payload: { client?: Client; benefitRedeemed?: any; useWallet?: boolean }) => {
+      const { client: qrClient, benefitRedeemed, useWallet } = payload;
+      if (useWallet) {
+        setUseClientWallet(true);
+      }
+      if (!benefitRedeemed) {
+        if (qrClient) {
+          toast({
+            title: `Pase Alfa verificado: ${qrClient.nombre}`,
+            description: 'Su monedero y AlfaCoins están listos para aplicarse en el cobro.',
+          });
+        }
+        return;
+      }
+
+      const bId = String(benefitRedeemed.benefitId || '').toLowerCase();
+      const isReferral = Boolean(benefitRedeemed.isReferralBenefit || bId === 'invita_amigo');
+
+      // Validar correspondencia de identidad para beneficios personales
+      if (
+        !isReferral &&
+        activeManageClient &&
+        qrClient &&
+        qrClient.id !== activeManageClient.id
+      ) {
+        playSmartChime('alert');
+        toast({
+          variant: 'destructive',
+          title: '⛔ El código pertenece a otro cliente',
+          description: `El beneficio escaneado es de ${qrClient.nombre}, pero estás atendiendo a ${activeManageClient.nombre}.`,
+        });
+        return;
+      }
+
+      if (bId === 'decimo_corte' || bId === 'corte_gratis') {
+        let applied = false;
+        const nextItems = draftItems.map((it) => {
+          if (applied || it.pagado_en_kiosco || it.tipo !== 'servicio') return it;
+          const srvObj = allServices.find((s) => s.id === it.id);
+          const cat = String(srvObj?.category || '').toLowerCase();
+          const nm = String(it.nombre || '').toLowerCase();
+          const isPkg =
+            Boolean((srvObj as any)?.isPackage) ||
+            cat.includes('paquete') ||
+            nm.includes('paquete') ||
+            nm.includes('ritual');
+          if (isPkg || !nm.includes('corte') || nm.includes('barba')) return it;
+          applied = true;
+          return {
+            ...it,
+            freeCutDiscountApplied: true,
+            descuento: {
+              valor: it.precio,
+              tipo: 'monto' as const,
+              monto: it.precio,
+            },
+          };
+        });
+
+        if (!applied) {
+          toast({
+            variant: 'destructive',
+            title: 'Sin corte individual elegible en la cuenta',
+            description: 'El 10.° Corte Gratis aplica exclusivamente sobre Corte de cabello individual (no paquetes).',
+          });
+          return;
+        }
+
+        setDraftItems(nextItems);
+        setAppliedStationBenefit(benefitRedeemed);
+        playSmartChime('payment_ok');
+        toast({
+          title: '🎉 10.° Corte Gratis Aplicado',
+          description: 'Se descontó el corte al 100% y tu comisión se pagará íntegra sobre el precio regular.',
+        });
+        return;
+      }
+
+      if (bId === 'regalo_cumpleanos' || String(benefitRedeemed.folio || '').includes('CUMPLE')) {
+        const chosenOpt = benefitRedeemed.birthdayOption;
+        if (!chosenOpt || chosenOpt.tipo === 'servicio_gratis') {
+          let applied = false;
+          const targetSrvId = chosenOpt?.servicioId;
+          const nextItems = draftItems.map((it) => {
+            if (applied || it.pagado_en_kiosco || it.tipo !== 'servicio') return it;
+            if (targetSrvId && it.id !== targetSrvId) return it;
+            applied = true;
+            return {
+              ...it,
+              birthdayDiscountApplied: true,
+              descuento: {
+                valor: it.precio,
+                tipo: 'monto' as const,
+                monto: it.precio,
+              },
+            };
+          });
+
+          if (!applied && draftItems.some((i) => !i.pagado_en_kiosco && i.tipo === 'servicio')) {
+            const fallbackItems = draftItems.map((it) => {
+              if (applied || it.pagado_en_kiosco || it.tipo !== 'servicio') return it;
+              applied = true;
+              return {
+                ...it,
+                birthdayDiscountApplied: true,
+                descuento: {
+                  valor: it.precio,
+                  tipo: 'monto' as const,
+                  monto: it.precio,
+                },
+              };
+            });
+            setDraftItems(fallbackItems);
+          } else {
+            setDraftItems(nextItems);
+          }
+        }
+        setAppliedStationBenefit(benefitRedeemed);
+        playSmartChime('payment_ok');
+        toast({
+          title: '🎂 Regalo de Cumpleaños Aplicado',
+          description: 'Recuerda verificar la fecha de nacimiento en la INE del cliente antes de cerrar.',
+        });
+        return;
+      }
+
+      if (isReferral) {
+        if (activeManageClient && benefitRedeemed.referrerId === activeManageClient.id) {
+          toast({
+            variant: 'destructive',
+            title: '⛔ Auto-referido no permitido',
+            description: 'El titular no puede usar su propio código de invitación.',
+          });
+          return;
+        }
+        const pct = Number(benefitRedeemed.discount || 20);
+        const nextItems = draftItems.map((it) => {
+          if (it.pagado_en_kiosco || it.tipo !== 'servicio') return it;
+          const gross = it.precio * it.cantidad;
+          const monto = Math.round(gross * (pct / 100) * 100) / 100;
+          return {
+            ...it,
+            referralDiscountApplied: true,
+            descuento: {
+              valor: pct,
+              tipo: 'porcentaje' as const,
+              monto,
+            },
+          };
+        });
+        setDraftItems(nextItems);
+        setAppliedStationBenefit(benefitRedeemed);
+        playSmartChime('payment_ok');
+        toast({
+          title: `🤝 Código Amigo Aplicado (-${pct}%)`,
+          description: `Al cobrar se acreditarán +${benefitRedeemed.rewardCoins || 500} AlfaCoins a ${benefitRedeemed.referrerName || 'su anfitrión'}.`,
+        });
+        return;
+      }
+
+      // Juntos es Mejor u otro beneficio de AlfaCoins al cierre
+      setAppliedStationBenefit(benefitRedeemed);
+      playSmartChime('payment_ok');
+      toast({
+        title: `Beneficio vinculado: ${benefitRedeemed.benefitTitle || benefitRedeemed.folio}`,
+        description: 'Se procesará automáticamente al liquidar la cuenta.',
+      });
+    },
+    [activeManageClient, draftItems, allServices, toast]
+  );
 
   const handleRemoveDraftItem = (targetUid: string) => {
     const item = draftItems.find((i) => i.uid === targetUid);
@@ -676,10 +1017,12 @@ function EstacionContent() {
     }
   };
 
-  // Totales de la cita gestionada
+  // Totales de la cita gestionada (incluye descuentos de App, Nivel, Cortesías y Referidos)
   const manageFinancials = useMemo(() => {
     if (!selectedResForManage) {
       return {
+        grossSubtotal: 0,
+        itemDiscountsTotal: 0,
         fullSubtotal: 0,
         paidPreviously: 0,
         pendingToCollect: 0,
@@ -688,16 +1031,20 @@ function EstacionContent() {
       };
     }
 
-    const fullSubtotal = draftItems.reduce((acc, i) => acc + i.precio * i.cantidad, 0);
+    const allTotals = getSmartCartTotals(draftItems);
+    const fullSubtotal = allTotals.netTotal;
     const wasOriginalPaidAtKiosk = Boolean(
       selectedResForManage.pago_estado === 'Pagado' || selectedResForManage.kiosco_venta_id
     );
 
     if (wasOriginalPaidAtKiosk) {
       const unpaidExtras = draftItems.filter((i) => !i.pagado_en_kiosco);
-      const pendingExtrasTotal = unpaidExtras.reduce((acc, i) => acc + i.precio * i.cantidad, 0);
-      const paidKioskTotal = fullSubtotal - pendingExtrasTotal;
+      const extrasTotals = getSmartCartTotals(unpaidExtras);
+      const pendingExtrasTotal = extrasTotals.netTotal;
+      const paidKioskTotal = Math.max(0, Math.round((fullSubtotal - pendingExtrasTotal) * 100) / 100);
       return {
+        grossSubtotal: allTotals.grossSubtotal,
+        itemDiscountsTotal: allTotals.itemDiscountsTotal,
         fullSubtotal,
         paidPreviously: paidKioskTotal,
         pendingToCollect: Math.max(0, Math.round(pendingExtrasTotal * 100) / 100),
@@ -714,15 +1061,17 @@ function EstacionContent() {
 
     const paidDeposit = isDepositUnpaid
       ? 0
-      : Number(
-          selectedResForManage.monto_pagado_real ??
-            selectedResForManage.monto_pagado ??
-            selectedResForManage.anticipoPagado ??
-            selectedResForManage.anticipo_pagado ??
-            0
+      : Math.max(
+          Number(selectedResForManage.anticipo_pagado || 0),
+          Number(selectedResForManage.anticipoPagado || 0),
+          Number(selectedResForManage.monto_pagado || 0),
+          Number((selectedResForManage as any).pagado_con_monedero || 0),
+          Number(selectedResForManage.monto_pagado_real || 0)
         );
 
     return {
+      grossSubtotal: allTotals.grossSubtotal,
+      itemDiscountsTotal: allTotals.itemDiscountsTotal,
       fullSubtotal,
       paidPreviously: paidDeposit,
       pendingToCollect: Math.max(0, Math.round((fullSubtotal - paidDeposit) * 100) / 100),
@@ -730,6 +1079,96 @@ function EstacionContent() {
       wasOriginalPaidAtKiosk: false,
     };
   }, [selectedResForManage, draftItems]);
+
+  const stationClientCoins = useMemo(() => {
+    if (!activeManageClient || !isClientWithApp(activeManageClient) || coinsConfig.activo === false) {
+      return 0;
+    }
+    return Math.max(
+      0,
+      Math.floor(
+        Number(
+          activeManageClient.alfaCoins ??
+            (activeManageClient as any).alfa_coins ??
+            activeManageClient.puntosLealtad ??
+            activeManageClient.puntos ??
+            0
+        )
+      )
+    );
+  }, [activeManageClient, coinsConfig.activo]);
+
+  const stationMinCoinsRequired = Math.max(1, Number(coinsConfig.minimo_canje_coins || 100));
+
+  const stationCoinsRedemption = useMemo(() => {
+    if (
+      !useStationAlfaCoins ||
+      coinsConfig.activo === false ||
+      stationClientCoins < stationMinCoinsRequired ||
+      manageFinancials.pendingToCollect <= 0
+    ) {
+      return { coinsUsed: 0, discountMxn: 0 };
+    }
+    const coinVal = Number(activeManageClientTier?.coinValue || 0.03);
+    const maxPct = Math.min(100, Math.max(1, Number(coinsConfig.tope_descuento_pct || 50)));
+    const targetItems = manageFinancials.wasOriginalPaidAtKiosk
+      ? manageFinancials.unpaidItems
+      : draftItems;
+    const eligibleSubtotal = targetItems.reduce((acc, it) => {
+      if (coinsConfig.aplicable_en === 'servicios' && it.tipo !== 'servicio') return acc;
+      if (coinsConfig.aplicable_en === 'productos' && it.tipo !== 'producto') return acc;
+      return acc + getSmartCartItemPricing(it).net;
+    }, 0);
+    const maxDiscountByRule = Math.min(
+      manageFinancials.pendingToCollect,
+      Math.round(eligibleSubtotal * (maxPct / 100) * 100) / 100
+    );
+    if (maxDiscountByRule <= 0 || coinVal <= 0) return { coinsUsed: 0, discountMxn: 0 };
+
+    const maxCoinsNeeded = Math.floor(maxDiscountByRule / coinVal);
+    const coinsUsed = Math.min(stationClientCoins, maxCoinsNeeded);
+    if (coinsUsed < stationMinCoinsRequired) return { coinsUsed: 0, discountMxn: 0 };
+    const discountMxn = Math.min(
+      manageFinancials.pendingToCollect,
+      Math.round(coinsUsed * coinVal * 100) / 100
+    );
+    return { coinsUsed, discountMxn };
+  }, [
+    useStationAlfaCoins,
+    coinsConfig,
+    stationClientCoins,
+    stationMinCoinsRequired,
+    manageFinancials,
+    draftItems,
+  ]);
+
+  const clientWalletAvailable = useMemo(() => {
+    if (!activeManageClient) return 0;
+    return getClientWalletBalance(activeManageClient);
+  }, [activeManageClient]);
+
+  const walletAmountToApply = useMemo(() => {
+    if (!useClientWallet || clientWalletAvailable <= 0) return 0;
+    const pendingAfterCoins = Math.max(
+      0,
+      Math.round((manageFinancials.pendingToCollect - stationCoinsRedemption.discountMxn) * 100) / 100
+    );
+    return Math.max(0, Math.min(clientWalletAvailable, pendingAfterCoins));
+  }, [
+    useClientWallet,
+    clientWalletAvailable,
+    manageFinancials.pendingToCollect,
+    stationCoinsRedemption.discountMxn,
+  ]);
+
+  const remainingAfterWallet = useMemo(() => {
+    return Math.max(
+      0,
+      Math.round(
+        (manageFinancials.pendingToCollect - stationCoinsRedemption.discountMxn - walletAmountToApply) * 100
+      ) / 100
+    );
+  }, [manageFinancials.pendingToCollect, stationCoinsRedemption.discountMxn, walletAmountToApply]);
 
   const effectiveStationTip = useMemo(() => {
     if (showCustomTip) {
@@ -739,7 +1178,7 @@ function EstacionContent() {
     return tipAmount;
   }, [showCustomTip, customTipStr, tipAmount]);
 
-  // Cerrar cita que YA fue pagada en su totalidad en el Kiosco (sin extras pendientes)
+  // Cerrar cita que YA fue pagada en su totalidad en el Kiosco (sin extras ni canjes nuevos pendientes)
   const handleCompleteAlreadyPaidReservation = async () => {
     if (!selectedResForManage || !activeBarber || !currentLocal) return;
     setIsSubmittingSale(true);
@@ -780,7 +1219,7 @@ function EstacionContent() {
     }
   };
 
-  // Ejecutar cobro en Estación (Efectivo en Caja Individual, Point Smart o Transferencia)
+  // Ejecutar cobro en Estación (100% Cortesía / AlfaCoins / Saldo Pase Alfa, Combinado o Efectivo / Point Smart / SPEI)
   const handleExecuteStationPayment = async () => {
     if (!selectedResForManage || !activeBarber || !currentLocal) return;
 
@@ -803,6 +1242,128 @@ function EstacionContent() {
       ? 0
       : manageFinancials.paidPreviously;
 
+    const hasCourtesyOrBenefit = Boolean(
+      appliedStationBenefit ||
+        useStationVipCourtesy ||
+        itemsToCharge.some(
+          (i) => i.freeCutDiscountApplied || i.birthdayDiscountApplied || i.vipMonthlyCourtesyItem
+        )
+    );
+
+    const isCoveredCompletelyDigital =
+      (walletAmountToApply > 0 ||
+        stationCoinsRedemption.discountMxn > 0 ||
+        hasCourtesyOrBenefit ||
+        anticipoForThisSale > 0) &&
+      remainingAfterWallet <= 0 &&
+      effectiveStationTip <= 0;
+
+    // FLUJO 0: 100% CUBIERTO CON SALDO PASE ALFA / ALFACOINS / CORTESÍA DEL CLUB (Sin propina pendiente)
+    if (isCoveredCompletelyDigital) {
+      setIsSubmittingSale(true);
+      try {
+        const zeroMethod =
+          walletAmountToApply > 0
+            ? 'monedero'
+            : hasCourtesyOrBenefit
+              ? 'cortesia'
+              : stationCoinsRedemption.discountMxn > 0
+                ? 'alfacoins'
+                : 'monedero';
+
+        const { saleId } = await createSmartSaleRecord({
+          db,
+          local: currentLocal,
+          client: clientObj,
+          cartItems: itemsToCharge,
+          fullReservationItems: draftItems,
+          paymentMethod: zeroMethod,
+          pagoEstadoInitial: 'Pagado',
+          origin: 'estacion',
+          tipAmount: 0,
+          tipMethod: 'monedero',
+          anticipoPagado: anticipoForThisSale,
+          walletAmountUsed: walletAmountToApply,
+          alfaCoinsToUse: stationCoinsRedemption.coinsUsed,
+          pointsDiscount: stationCoinsRedemption.discountMxn,
+          appliedBenefit: appliedStationBenefit,
+          vipMonthlyCourtesyApplied: useStationVipCourtesy,
+          reservationId: selectedResForManage.id,
+          collectedByBarber: activeBarber,
+          isComplementaryExtraSale: manageFinancials.wasOriginalPaidAtKiosk,
+          allServices,
+        });
+
+        const loyalty = await finalizeSmartSaleLoyalty({
+          db,
+          client: clientObj,
+          cartItems: itemsToCharge,
+          saleTotal: 0,
+          anticipoPagado: anticipoForThisSale,
+          walletAmountUsed: walletAmountToApply,
+          alfaCoinsToUse: stationCoinsRedemption.coinsUsed,
+          pointsDiscount: stationCoinsRedemption.discountMxn,
+          appliedBenefit: appliedStationBenefit,
+          vipMonthlyCourtesyApplied: useStationVipCourtesy,
+          localName: currentLocal.name,
+          saleId,
+          allServices,
+        });
+
+        const summaryLabels: string[] = [];
+        if (appliedStationBenefit?.benefitTitle) summaryLabels.push(appliedStationBenefit.benefitTitle);
+        if (useStationVipCourtesy) summaryLabels.push('Cortesía Mensual VIP');
+        if (stationCoinsRedemption.discountMxn > 0) {
+          summaryLabels.push(`${stationCoinsRedemption.coinsUsed} AlfaCoins`);
+        }
+        if (walletAmountToApply > 0) {
+          summaryLabels.push(`Saldo Pase Alfa ($${formatMoney(walletAmountToApply)})`);
+        }
+
+        await notifyClientDigitalReceiptInApp({
+          db,
+          client: clientObj,
+          localName: currentLocal.name,
+          barberName: activeBarber.publicName || activeBarber.name,
+          items: itemsToCharge.map((i) => ({
+            nombre: i.nombre,
+            cantidad: i.cantidad,
+            subtotal: getSmartCartItemPricing(i).net,
+          })),
+          totalPaid: walletAmountToApply,
+          tipAmount: 0,
+          paymentMethodLabel: summaryLabels.join(' + ') || 'Beneficio Pase Alfa (100%)',
+          stampsAdded: loyalty.stampsAdded,
+          currentStamps: loyalty.currentStamps,
+          targetStamps: loyalty.targetStamps,
+          coinsEarned: loyalty.coinsEarned,
+          saleId,
+          reservationId: selectedResForManage.id,
+        });
+
+        playSmartChime('payment_ok');
+        setIsCheckoutOpen(false);
+        setSelectedResForManage(null);
+        toast({
+          title:
+            walletAmountToApply > 0
+              ? `Liquidado con Saldo Pase Alfa ($${formatMoney(walletAmountToApply)})`
+              : 'Beneficio / Cortesía Canjeado con Éxito',
+          description: 'Tu comisión quedó registrada íntegra y se envió el comprobante digital a la App del cliente.',
+        });
+      } catch (err: any) {
+        playSmartChime('alert');
+        toast({
+          variant: 'destructive',
+          title: 'Error al registrar canje o cobro',
+          description: err?.message || 'Intenta nuevamente.',
+        });
+      } finally {
+        setIsSubmittingSale(false);
+      }
+      return;
+    }
+
     // FLUJO A: TERMINAL POINT SMART
     if (paymentMethod === 'mercadopago') {
       if (!activeTerminalId) {
@@ -817,7 +1378,7 @@ function EstacionContent() {
       setIsSubmittingSale(true);
       try {
         const totalOnTerminal =
-          Math.round((manageFinancials.pendingToCollect + effectiveStationTip) * 100) / 100;
+          Math.round((remainingAfterWallet + effectiveStationTip) * 100) / 100;
 
         const { saleId } = await createSmartSaleRecord({
           db,
@@ -831,6 +1392,11 @@ function EstacionContent() {
           tipAmount: effectiveStationTip,
           tipMethod: 'mercadopago',
           anticipoPagado: anticipoForThisSale,
+          walletAmountUsed: walletAmountToApply,
+          alfaCoinsToUse: stationCoinsRedemption.coinsUsed,
+          pointsDiscount: stationCoinsRedemption.discountMxn,
+          appliedBenefit: appliedStationBenefit,
+          vipMonthlyCourtesyApplied: useStationVipCourtesy,
           reservationId: selectedResForManage.id,
           collectedByBarber: activeBarber,
           isComplementaryExtraSale: manageFinancials.wasOriginalPaidAtKiosk,
@@ -871,22 +1437,26 @@ function EstacionContent() {
             await updateDoc(doc(db, 'ventas', saleId), {
               pago_estado: 'Pagado',
               saldo_pendiente: 0,
-              monto_pagado_real: manageFinancials.pendingToCollect,
+              monto_pagado_real: remainingAfterWallet,
             }).catch(() => {});
 
-            const finalResItems = draftItems.map((it) => ({
-              id: it.id,
-              nombre: it.nombre,
-              servicio: it.nombre,
-              tipo: it.tipo,
-              barbero_id: it.barbero_id,
-              precio: it.precio,
-              subtotal: it.precio * it.cantidad,
-              duracion: it.duracion || 0,
-              cantidad: it.cantidad,
-              pagado_en_kiosco: Boolean(it.pagado_en_kiosco),
-              bloqueado_kiosco: true,
-            }));
+            const finalResItems = draftItems.map((it) => {
+              const pricing = getSmartCartItemPricing(it);
+              return {
+                id: it.id,
+                nombre: it.nombre,
+                servicio: it.nombre,
+                tipo: it.tipo,
+                barbero_id: it.barbero_id,
+                precio: it.precio,
+                subtotal: pricing.gross,
+                ...(pricing.discountObj ? { descuento: pricing.discountObj } : {}),
+                duracion: it.duracion || 0,
+                cantidad: it.cantidad,
+                pagado_en_kiosco: Boolean(it.pagado_en_kiosco),
+                bloqueado_kiosco: true,
+              };
+            });
 
             await updateDoc(
               doc(db, 'reservas', selectedResForManage.id),
@@ -895,7 +1465,7 @@ function EstacionContent() {
                 hora_fin_atencion: serverTimestamp(),
                 pago_estado: 'Pagado',
                 monto_pagado: manageFinancials.fullSubtotal,
-                monto_pagado_real: manageFinancials.fullSubtotal,
+                monto_pagado_real: remainingAfterWallet,
                 saldo_pendiente: 0,
                 items: finalResItems,
                 precio: manageFinancials.fullSubtotal,
@@ -908,8 +1478,14 @@ function EstacionContent() {
               db,
               client: clientObj,
               cartItems: itemsToCharge,
-              saleTotal: manageFinancials.pendingToCollect,
+              saleTotal: remainingAfterWallet,
               anticipoPagado: anticipoForThisSale,
+              walletAmountUsed: walletAmountToApply,
+              alfaCoinsToUse: stationCoinsRedemption.coinsUsed,
+              pointsDiscount: stationCoinsRedemption.discountMxn,
+              appliedBenefit: appliedStationBenefit,
+              vipMonthlyCourtesyApplied: useStationVipCourtesy,
+              localName: currentLocal.name,
               saleId,
               allServices,
             });
@@ -922,11 +1498,14 @@ function EstacionContent() {
               items: itemsToCharge.map((i) => ({
                 nombre: i.nombre,
                 cantidad: i.cantidad,
-                subtotal: i.precio * i.cantidad,
+                subtotal: getSmartCartItemPricing(i).net,
               })),
-              totalPaid: manageFinancials.pendingToCollect,
+              totalPaid: remainingAfterWallet + walletAmountToApply,
               tipAmount: effectiveStationTip,
-              paymentMethodLabel: 'Tarjeta en Estación (Point Smart)',
+              paymentMethodLabel:
+                walletAmountToApply > 0
+                  ? `Saldo Pase Alfa ($${formatMoney(walletAmountToApply)}) + Terminal ($${formatMoney(remainingAfterWallet)})`
+                  : 'Tarjeta en Estación (Point Smart)',
               stampsAdded: loyalty.stampsAdded,
               currentStamps: loyalty.currentStamps,
               targetStamps: loyalty.targetStamps,
@@ -963,7 +1542,7 @@ function EstacionContent() {
       return;
     }
 
-    // FLUJO B: EFECTIVO (CAJA INDIVIDUAL DE ESTACIÓN) O TRANSFERENCIA
+    // FLUJO B: EFECTIVO (CAJA INDIVIDUAL DE ESTACIÓN) O TRANSFERENCIA (CON O SIN SALDO PASE ALFA / ALFACOINS)
     setIsSubmittingSale(true);
     try {
       const { saleId } = await createSmartSaleRecord({
@@ -978,6 +1557,11 @@ function EstacionContent() {
         tipAmount: effectiveStationTip,
         tipMethod: paymentMethod,
         anticipoPagado: anticipoForThisSale,
+        walletAmountUsed: walletAmountToApply,
+        alfaCoinsToUse: stationCoinsRedemption.coinsUsed,
+        pointsDiscount: stationCoinsRedemption.discountMxn,
+        appliedBenefit: appliedStationBenefit,
+        vipMonthlyCourtesyApplied: useStationVipCourtesy,
         reservationId: selectedResForManage.id,
         collectedByBarber: activeBarber,
         isComplementaryExtraSale: manageFinancials.wasOriginalPaidAtKiosk,
@@ -988,11 +1572,20 @@ function EstacionContent() {
         db,
         client: clientObj,
         cartItems: itemsToCharge,
-        saleTotal: manageFinancials.pendingToCollect,
+        saleTotal: remainingAfterWallet,
         anticipoPagado: anticipoForThisSale,
+        walletAmountUsed: walletAmountToApply,
+        alfaCoinsToUse: stationCoinsRedemption.coinsUsed,
+        pointsDiscount: stationCoinsRedemption.discountMxn,
+        appliedBenefit: appliedStationBenefit,
+        vipMonthlyCourtesyApplied: useStationVipCourtesy,
+        localName: currentLocal.name,
         saleId,
         allServices,
       });
+
+      const baseMethodLabel =
+        paymentMethod === 'efectivo' ? 'Efectivo en Estación' : 'Transferencia SPEI';
 
       await notifyClientDigitalReceiptInApp({
         db,
@@ -1002,12 +1595,14 @@ function EstacionContent() {
         items: itemsToCharge.map((i) => ({
           nombre: i.nombre,
           cantidad: i.cantidad,
-          subtotal: i.precio * i.cantidad,
+          subtotal: getSmartCartItemPricing(i).net,
         })),
-        totalPaid: manageFinancials.pendingToCollect,
+        totalPaid: remainingAfterWallet + walletAmountToApply,
         tipAmount: effectiveStationTip,
         paymentMethodLabel:
-          paymentMethod === 'efectivo' ? 'Efectivo en Estación' : 'Transferencia SPEI',
+          walletAmountToApply > 0
+            ? `Saldo Pase Alfa ($${formatMoney(walletAmountToApply)}) + ${baseMethodLabel} ($${formatMoney(remainingAfterWallet)})`
+            : baseMethodLabel,
         stampsAdded: loyalty.stampsAdded,
         currentStamps: loyalty.currentStamps,
         targetStamps: loyalty.targetStamps,
@@ -1019,7 +1614,7 @@ function EstacionContent() {
       if (paymentMethod === 'transferencia') {
         await logAuditAction({
           action: 'COBRO_TRANSFERENCIA_ESTACION',
-          details: `Barbero ${activeBarber.name} registró cobro por transferencia de $${formatMoney(manageFinancials.pendingToCollect)} a ${clientObj.nombre}`,
+          details: `Barbero ${activeBarber.name} registró cobro por transferencia de $${formatMoney(remainingAfterWallet)} a ${clientObj.nombre}`,
           userId: activeBarber.id,
           userName: activeBarber.name,
           userRole: 'Barbero',
@@ -1035,7 +1630,7 @@ function EstacionContent() {
       toast({
         title:
           paymentMethod === 'efectivo'
-            ? `Cobro en efectivo registrado ($${formatMoney(manageFinancials.pendingToCollect)})`
+            ? `Cobro en efectivo registrado ($${formatMoney(remainingAfterWallet)})`
             : 'Cobro por transferencia registrado',
         description:
           paymentMethod === 'efectivo'
@@ -1093,15 +1688,131 @@ function EstacionContent() {
         return;
       }
 
-      await updateDoc(doc(db, 'reservas', resForNoShow.id), {
-        estado: noShowReason,
-        cancelado_por_barbero_id: activeBarber.id,
-        codigo_autorizacion_usado: noShowAuthCode.trim(),
-        cancelado_en: serverTimestamp(),
-      });
-
       const clientObj =
         clients.find((c) => c.id === resForNoShow.cliente_id) || resForNoShow.customer;
+
+      if (noShowReason === 'Cancelada') {
+        let handledCancelApi = false;
+        try {
+          const idToken = await firebaseClientAuth.currentUser?.getIdToken();
+          if (idToken) {
+            const resp = await fetch('/api/wallet/refund-reservation', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                reservationId: resForNoShow.id,
+                reason: `Cancelada desde Estación (${activeBarber.name}) con código autorizado`,
+              }),
+            });
+            if (resp.ok) handledCancelApi = true;
+          }
+        } catch (cancelApiErr) {
+          console.warn('[Estacion] Fallback cancelación local:', cancelApiErr);
+        }
+        await updateDoc(doc(db, 'reservas', resForNoShow.id), {
+          ...(handledCancelApi ? {} : { estado: 'Cancelado' }),
+          cancelado_por_barbero_id: activeBarber.id,
+          codigo_autorizacion_usado: noShowAuthCode.trim(),
+          cancelado_en: serverTimestamp(),
+        });
+      } else {
+        // Inasistencia ("No asiste"): retener anticipo si existía (respetando proporción de Saldo Pase Alfa para no duplicar efectivo en Caja)
+        const depositPaidOnRes = Math.max(
+          Number(resForNoShow.anticipo_pagado || 0),
+          Number(resForNoShow.anticipoPagado || 0),
+          Number(resForNoShow.monto_pagado || 0),
+          Number((resForNoShow as any).pagado_con_monedero || 0),
+          Number(resForNoShow.monto_pagado_real || 0)
+        );
+        const walletPart = Math.max(
+          0,
+          Math.min(
+            depositPaidOnRes,
+            Number(
+              (resForNoShow as any).pagado_con_monedero ||
+                ((resForNoShow as any).metodo_pago_anticipo === 'monedero' ? depositPaidOnRes : 0)
+            )
+          )
+        );
+        const freshPart = Math.max(0, Math.round((depositPaidOnRes - walletPart) * 100) / 100);
+
+        if (depositPaidOnRes > 0) {
+          const totalRes = Number(resForNoShow.total || resForNoShow.precio || depositPaidOnRes || 1);
+          const ratio = depositPaidOnRes / (totalRes || 1);
+          const scaledItems = Array.isArray(resForNoShow.items) && resForNoShow.items.length > 0
+            ? resForNoShow.items.map((item: any) => ({
+                ...item,
+                precio: Math.round(Number(item.precio || item.subtotal || 0) * ratio * 100) / 100,
+                subtotal: Math.round(Number(item.subtotal || item.precio || 0) * ratio * 100) / 100,
+              }))
+            : [
+                {
+                  id: 'anticipo-retenido',
+                  nombre: 'Anticipo Retenido por Inasistencia',
+                  tipo: 'servicio',
+                  precio: depositPaidOnRes,
+                  subtotal: depositPaidOnRes,
+                  barbero_id: activeBarber.id,
+                },
+              ];
+          const depSaleId = (resForNoShow as any).deposit_payment_id || `deposit_${resForNoShow.id}`;
+          await setDoc(
+            doc(db, 'ventas', depSaleId),
+            {
+              id: depSaleId,
+              reservationId: resForNoShow.id,
+              cliente_id: resForNoShow.cliente_id || '',
+              cliente_nombre: clientObj ? `${clientObj.nombre} ${clientObj.apellido || ''}`.trim() : 'Cliente',
+              local_id: activeLocalId || 'default',
+              fecha_hora_venta: Timestamp.now(),
+              fecha_pago: Timestamp.now(),
+              monto_anticipo: depositPaidOnRes,
+              anticipoPagado: depositPaidOnRes,
+              anticipo_pagado: depositPaidOnRes,
+              tipo_venta: 'anticipo_retenido',
+              total: depositPaidOnRes,
+              subtotal: depositPaidOnRes,
+              monto_pagado_real: freshPart,
+              ...(walletPart > 0 ? { pago_monedero: walletPart, monedero_descontado: true } : {}),
+              saldo_pendiente: 0,
+              pago_estado: 'Pagado',
+              metodo_pago:
+                walletPart > 0 && freshPart > 0
+                  ? 'combinado'
+                  : walletPart > 0
+                    ? 'monedero'
+                    : (resForNoShow as any).metodo_pago_anticipo || 'mercadopago',
+              items: scaledItems,
+              motivo: 'Anticipo Retenido por Inasistencia (Estación)',
+            },
+            { merge: true }
+          );
+        }
+
+        await updateDoc(doc(db, 'reservas', resForNoShow.id), {
+          estado: 'No asiste',
+          ...(depositPaidOnRes > 0
+            ? {
+                pago_estado: 'Pagado',
+                saldo_pendiente: 0,
+                anticipo_retenido: true,
+                monto_retenido: depositPaidOnRes,
+              }
+            : {}),
+          cancelado_por_barbero_id: activeBarber.id,
+          codigo_autorizacion_usado: noShowAuthCode.trim(),
+          cancelado_en: serverTimestamp(),
+        });
+
+        if (resForNoShow.cliente_id) {
+          await updateDoc(doc(db, 'clientes', resForNoShow.cliente_id), {
+            citas_no_asistidas: increment(1),
+          }).catch(() => {});
+        }
+      }
 
       if (clientObj) {
         await notifyClientNoShowAntiFraudInApp({
@@ -1264,6 +1975,20 @@ function EstacionContent() {
 
             {activeBarber && (
               <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setWalletTopupTargetClient(null);
+                    setIsWalletTopupOpen(true);
+                  }}
+                  className="h-8 px-2.5 rounded-lg border-blue-400/50 bg-blue-600/20 hover:bg-blue-600/30 text-blue-100 text-xs font-semibold gap-1.5 font-sans"
+                >
+                  <Plus className="h-3.5 w-3.5 text-blue-300" />
+                  <span>Recargar Saldo Alfa</span>
+                </Button>
+
                 <Button
                   type="button"
                   variant="outline"
@@ -1440,6 +2165,11 @@ function EstacionContent() {
                 clients.find((c) => c.id === activeInChairRes.cliente_id) || activeInChairRes.customer;
               const startedHour = formatTimestampHour(activeInChairRes.hora_inicio_atencion);
               const isPaidKiosk = activeInChairRes.pago_estado === 'Pagado';
+              const chairTier =
+                chairClient && isClientWithApp(chairClient)
+                  ? evaluateClientAlfaTier(chairClient, nivelesConfig)
+                  : null;
+              const reqStamps = Math.max(1, targetStampsConfig === 10 ? 9 : targetStampsConfig);
 
               return (
                 <div className="rounded-2xl border-2 border-[#C5A880] bg-gradient-to-r from-[#131d36] via-[#192646] to-[#11192e] p-4 sm:p-5 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1457,6 +2187,15 @@ function EstacionContent() {
                       >
                         {isPaidKiosk ? 'Pagado en Kiosco' : 'Pendiente de cobro al cerrar'}
                       </Badge>
+                      {chairTier && (
+                        <Badge
+                          variant="outline"
+                          className="border-blue-400/50 bg-blue-600/20 text-blue-200 text-[11px] font-sans font-semibold"
+                        >
+                          <Award className="h-3 w-3 text-blue-300 mr-1" />
+                          {chairTier.tierName} • {Number(chairClient?.cortes_acumulados || 0)}/{reqStamps} sellos
+                        </Badge>
+                      )}
                     </div>
                     <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
                       Atendiendo a:{' '}
@@ -1538,15 +2277,18 @@ function EstacionContent() {
                               <span className="text-sm font-bold text-white truncate">
                                 {cl ? `${cl.nombre} ${cl.apellido || ''}`.trim() : 'Cliente'}
                               </span>
-                              {hasApp && (
-                                <Badge
-                                  variant="outline"
-                                  className="border-[#C5A880]/40 bg-[#C5A880]/10 text-[#C5A880] text-[10px] font-sans py-0 px-1.5"
-                                >
-                                  <Smartphone className="h-2.5 w-2.5 text-[#C5A880] mr-1" />
-                                  App Pase Alfa
-                                </Badge>
-                              )}
+                              {hasApp && cl && (() => {
+                                const rowTier = evaluateClientAlfaTier(cl, nivelesConfig);
+                                return (
+                                  <Badge
+                                    variant="outline"
+                                    className="border-[#C5A880]/40 bg-[#C5A880]/10 text-[#C5A880] text-[10px] font-sans py-0 px-1.5"
+                                  >
+                                    <Smartphone className="h-2.5 w-2.5 text-[#C5A880] mr-1" />
+                                    {rowTier.tierName}
+                                  </Badge>
+                                );
+                              })()}
                               <Badge
                                 variant="outline"
                                 className={cn(
@@ -1763,69 +2505,166 @@ function EstacionContent() {
           </div>
 
           <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto scrollbar-thin">
+            {/* Barra de Beneficios Pase Alfa y Escáner QR en Estación */}
+            <div className="rounded-xl border border-blue-500/40 bg-[#0d162c] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-bold text-white">
+                    {activeManageClient
+                      ? `${activeManageClient.nombre} ${activeManageClient.apellido || ''}`.trim()
+                      : 'Cliente'}
+                  </span>
+                  {activeManageClientTier && (
+                    <Badge
+                      variant="outline"
+                      className="border-blue-400/50 bg-blue-600/20 text-blue-200 text-[10px] font-sans py-0 px-1.5"
+                    >
+                      {activeManageClientTier.tierName}
+                      {activeManageClientTier.productDiscountPct > 0
+                        ? ` • -${activeManageClientTier.productDiscountPct}% prod.`
+                        : ''}
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-300 font-sans">
+                  {appliedStationBenefit
+                    ? `✓ Aplicado: ${appliedStationBenefit.benefitTitle} (${appliedStationBenefit.folio})`
+                    : 'Escanea aquí 10.° Corte, Cumpleaños, Juntos es Mejor o Código Amigo'}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                {canApplyVipCourtesyThisMonth && (
+                  <button
+                    type="button"
+                    onClick={handleToggleStationVipCourtesy}
+                    className={cn(
+                      'px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-all',
+                      useStationVipCourtesy
+                        ? 'border-blue-400 bg-blue-600 text-white'
+                        : 'border-blue-500/40 bg-[#14203d] text-blue-200 hover:bg-blue-600/20'
+                    )}
+                  >
+                    {useStationVipCourtesy ? '✓ Barba VIP Aplicada' : '+ Barba Express VIP'}
+                  </button>
+                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setIsStationQrOpen(true)}
+                  className="h-8 px-2.5 rounded-lg border-[#C5A880]/50 bg-[#16203a] hover:bg-[#1e2c4f] text-[#C5A880] text-[11px] font-bold gap-1.5"
+                >
+                  <QrCode className="h-3.5 w-3.5 text-[#C5A880]" />
+                  QR / Código Beneficio
+                </Button>
+              </div>
+            </div>
+
+            {appliedStationBenefit &&
+              (appliedStationBenefit.benefitId === 'regalo_cumpleanos' ||
+                String(appliedStationBenefit.folio || '').includes('CUMPLE')) && (
+                <div className="rounded-xl border border-blue-400/50 bg-blue-500/15 p-3 text-xs text-blue-200 font-sans">
+                  <strong className="text-white block">🎂 Validación de Cumpleaños requerida:</strong>
+                  Solicita la identificación oficial (INE) del cliente para corroborar su mes de nacimiento antes de finalizar.
+                </div>
+              )}
+
             {/* Lista de conceptos */}
             <div className="space-y-2">
-              {draftItems.map((item) => (
-                <div
-                  key={item.uid}
-                  className="rounded-xl border border-slate-800 bg-[#0b1222] p-3 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs sm:text-sm font-bold text-white">{item.nombre}</span>
-                      {item.pagado_en_kiosco ? (
-                        <Badge
-                          variant="outline"
-                          className="border-blue-500/40 bg-blue-500/15 text-blue-300 text-[10px] font-sans py-0 px-1.5"
+              {draftItems.map((item) => {
+                const pricing = getSmartCartItemPricing(item);
+                return (
+                  <div
+                    key={item.uid}
+                    className="rounded-xl border border-slate-800 bg-[#0b1222] p-3 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs sm:text-sm font-bold text-white">{item.nombre}</span>
+                        {item.pagado_en_kiosco ? (
+                          <Badge
+                            variant="outline"
+                            className="border-blue-500/40 bg-blue-500/15 text-blue-300 text-[10px] font-sans py-0 px-1.5"
+                          >
+                            <Check className="h-2.5 w-2.5 text-blue-400 mr-1" />
+                            Pagado en Kiosco
+                          </Badge>
+                        ) : item.isLockedOriginal && !itemsUnlockedByAdmin ? (
+                          <Badge
+                            variant="outline"
+                            className="border-slate-700 bg-slate-800/80 text-slate-300 text-[10px] font-sans py-0 px-1.5"
+                          >
+                            <Lock className="h-2.5 w-2.5 text-slate-400 mr-1" />
+                            Protegido
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="outline"
+                            className="border-[#C5A880]/40 bg-[#C5A880]/10 text-[#C5A880] text-[10px] font-sans py-0 px-1.5"
+                          >
+                            Extra agregado
+                          </Badge>
+                        )}
+                        {item.freeCutDiscountApplied && (
+                          <Badge variant="outline" className="border-blue-400/50 bg-blue-600/20 text-blue-200 text-[10px] py-0 px-1.5">
+                            10.° Corte Gratis
+                          </Badge>
+                        )}
+                        {item.birthdayDiscountApplied && (
+                          <Badge variant="outline" className="border-blue-400/50 bg-blue-600/20 text-blue-200 text-[10px] py-0 px-1.5">
+                            Cumpleaños
+                          </Badge>
+                        )}
+                        {item.vipMonthlyCourtesyItem && (
+                          <Badge variant="outline" className="border-blue-400/50 bg-blue-600/20 text-blue-200 text-[10px] py-0 px-1.5">
+                            Cortesía VIP
+                          </Badge>
+                        )}
+                        {item.referralDiscountApplied && (
+                          <Badge variant="outline" className="border-blue-400/50 bg-blue-600/20 text-blue-200 text-[10px] py-0 px-1.5">
+                            Código Amigo
+                          </Badge>
+                        )}
+                        {item.tierProductDiscountApplied && (
+                          <Badge variant="outline" className="border-blue-400/50 bg-blue-600/20 text-blue-200 text-[10px] py-0 px-1.5">
+                            Desc. Nivel
+                          </Badge>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-slate-400 capitalize">{item.tipo}</span>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      {pricing.discountAmount > 0 && (
+                        <span className="text-xs text-slate-500 line-through font-sans">
+                          ${formatMoney(pricing.gross)}
+                        </span>
+                      )}
+                      <span className="text-xs sm:text-sm font-semibold text-white font-sans">
+                        ${formatMoney(pricing.net)}
+                      </span>
+                      {!item.pagado_en_kiosco && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDraftItem(item.uid)}
+                          className="text-slate-400 hover:text-red-400 p-1 transition-colors"
+                          title={
+                            item.isLockedOriginal && !itemsUnlockedByAdmin
+                              ? 'Requiere código de autorización para retirar'
+                              : 'Quitar concepto extra'
+                          }
                         >
-                          <Check className="h-2.5 w-2.5 text-blue-400 mr-1" />
-                          Pagado en Kiosco
-                        </Badge>
-                      ) : item.isLockedOriginal && !itemsUnlockedByAdmin ? (
-                        <Badge
-                          variant="outline"
-                          className="border-slate-700 bg-slate-800/80 text-slate-300 text-[10px] font-sans py-0 px-1.5"
-                        >
-                          <Lock className="h-2.5 w-2.5 text-slate-400 mr-1" />
-                          Protegido
-                        </Badge>
-                      ) : (
-                        <Badge
-                          variant="outline"
-                          className="border-[#C5A880]/40 bg-[#C5A880]/10 text-[#C5A880] text-[10px] font-sans py-0 px-1.5"
-                        >
-                          Extra agregado
-                        </Badge>
+                          {item.isLockedOriginal && !itemsUnlockedByAdmin ? (
+                            <Unlock className="h-4 w-4 text-slate-500" />
+                          ) : (
+                            <Trash2 className="h-4 w-4 text-red-400" />
+                          )}
+                        </button>
                       )}
                     </div>
-                    <span className="text-[11px] text-slate-400 capitalize">{item.tipo}</span>
                   </div>
-
-                  <div className="flex items-center gap-2.5 shrink-0">
-                    <span className="text-xs sm:text-sm font-semibold text-white font-sans">
-                      ${formatMoney(item.precio * item.cantidad)}
-                    </span>
-                    {!item.pagado_en_kiosco && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveDraftItem(item.uid)}
-                        className="text-slate-400 hover:text-red-400 p-1 transition-colors"
-                        title={
-                          item.isLockedOriginal && !itemsUnlockedByAdmin
-                            ? 'Requiere código de autorización para retirar'
-                            : 'Quitar concepto extra'
-                        }
-                      >
-                        {item.isLockedOriginal && !itemsUnlockedByAdmin ? (
-                          <Unlock className="h-4 w-4 text-slate-500" />
-                        ) : (
-                          <Trash2 className="h-4 w-4 text-red-400" />
-                        )}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Botón para agregar servicio extra o producto */}
@@ -1841,13 +2680,25 @@ function EstacionContent() {
 
             {/* Resumen económico */}
             <div className="rounded-xl border border-slate-800 bg-[#0b1222] p-3.5 space-y-1.5 font-sans">
+              {manageFinancials.itemDiscountsTotal > 0 && (
+                <>
+                  <div className="flex justify-between text-xs text-slate-400">
+                    <span>Subtotal regular:</span>
+                    <span>${formatMoney(manageFinancials.grossSubtotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-blue-400">
+                    <span>Beneficios / Descuentos Pase Alfa:</span>
+                    <span>-${formatMoney(manageFinancials.itemDiscountsTotal)}</span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between text-xs text-slate-300">
-                <span>Valor total de la cita:</span>
+                <span>Valor neto de la cita:</span>
                 <span className="font-semibold text-white">${formatMoney(manageFinancials.fullSubtotal)}</span>
               </div>
               {manageFinancials.paidPreviously > 0 && (
                 <div className="flex justify-between text-xs text-blue-400">
-                  <span>Pagado previamente (Kiosco / En línea):</span>
+                  <span>Pagado previamente (Kiosco / Anticipo):</span>
                   <span>-${formatMoney(manageFinancials.paidPreviously)}</span>
                 </div>
               )}
@@ -1859,20 +2710,39 @@ function EstacionContent() {
 
             {/* Acción principal según exista o no saldo pendiente */}
             {manageFinancials.pendingToCollect <= 0 ? (
-              <Button
-                type="button"
-                variant="alfa"
-                disabled={isSubmittingSale}
-                onClick={handleCompleteAlreadyPaidReservation}
-                className="w-full h-11 text-xs sm:text-sm font-bold"
-              >
-                {isSubmittingSale ? (
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="h-4 w-4 mr-2 text-white" />
-                )}
-                Finalizar Corte (Pagado en Kiosco)
-              </Button>
+              manageFinancials.wasOriginalPaidAtKiosk &&
+              !appliedStationBenefit &&
+              !useStationVipCourtesy ? (
+                <Button
+                  type="button"
+                  variant="alfa"
+                  disabled={isSubmittingSale}
+                  onClick={handleCompleteAlreadyPaidReservation}
+                  className="w-full h-11 text-xs sm:text-sm font-bold"
+                >
+                  {isSubmittingSale ? (
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 mr-2 text-white" />
+                  )}
+                  Finalizar Corte (Pagado en Kiosco)
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="alfa"
+                  disabled={isSubmittingSale}
+                  onClick={handleExecuteStationPayment}
+                  className="w-full h-11 text-xs sm:text-sm font-bold"
+                >
+                  {isSubmittingSale ? (
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 mr-2 text-white" />
+                  )}
+                  Confirmar Cortesía / Liquidación ($0.00 MXN) y Cerrar
+                </Button>
+              )
             ) : (
               <Button
                 type="button"
@@ -2050,7 +2920,7 @@ function EstacionContent() {
                 </h3>
                 <p className="text-xs text-slate-300 font-sans">
                   Monto enviado: $
-                  {formatMoney(manageFinancials.pendingToCollect + effectiveStationTip)} MXN
+                  {formatMoney(remainingAfterWallet + effectiveStationTip)} MXN
                 </p>
               </div>
               <Button
@@ -2065,48 +2935,136 @@ function EstacionContent() {
             </div>
           ) : (
             <div className="p-5 space-y-4 max-h-[78vh] overflow-y-auto scrollbar-thin">
-              {/* Selector de método */}
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('mercadopago')}
-                  className={cn(
-                    'p-3 rounded-xl border text-xs font-bold flex flex-col items-center gap-1.5 transition-all',
-                    paymentMethod === 'mercadopago'
-                      ? 'border-blue-500 bg-[#202A49] text-white'
-                      : 'border-slate-800 bg-[#0b1222] text-slate-400'
-                  )}
-                >
-                  <CreditCard className="h-4 w-4 text-blue-400" />
-                  <span>Terminal</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('efectivo')}
-                  className={cn(
-                    'p-3 rounded-xl border text-xs font-bold flex flex-col items-center gap-1.5 transition-all',
-                    paymentMethod === 'efectivo'
-                      ? 'border-blue-500 bg-[#202A49] text-white'
-                      : 'border-slate-800 bg-[#0b1222] text-slate-400'
-                  )}
-                >
-                  <Banknote className="h-4 w-4 text-slate-300" />
-                  <span>Efectivo</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('transferencia')}
-                  className={cn(
-                    'p-3 rounded-xl border text-xs font-bold flex flex-col items-center gap-1.5 transition-all',
-                    paymentMethod === 'transferencia'
-                      ? 'border-blue-500 bg-[#202A49] text-white'
-                      : 'border-slate-800 bg-[#0b1222] text-slate-400'
-                  )}
-                >
-                  <Building2 className="h-4 w-4 text-slate-300" />
-                  <span>SPEI</span>
-                </button>
-              </div>
+              {/* Canje de AlfaCoins del Cliente en Estación */}
+              {activeManageClient &&
+                isClientWithApp(activeManageClient) &&
+                coinsConfig.activo !== false &&
+                stationClientCoins >= stationMinCoinsRequired &&
+                manageFinancials.pendingToCollect > 0 && (
+                  <div className="rounded-xl border border-blue-500/40 bg-blue-600/10 p-3.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Coins className="h-4 w-4 text-blue-400 shrink-0" />
+                      <div>
+                        <p className="text-xs font-bold text-white">
+                          AlfaCoins disponibles: {stationClientCoins.toLocaleString()} Coins
+                        </p>
+                        <p className="text-[11px] text-slate-300 font-sans">
+                          {useStationAlfaCoins && stationCoinsRedemption.discountMxn > 0
+                            ? `Se aplican ${stationCoinsRedemption.coinsUsed} Coins (-$${formatMoney(stationCoinsRedemption.discountMxn)} MXN • tope ${coinsConfig.tope_descuento_pct || 50}%)`
+                            : `Equivalen hasta $${formatMoney(stationClientCoins * Number(activeManageClientTier?.coinValue || 0.03))} MXN`}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setUseStationAlfaCoins((prev) => !prev)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg border text-[11px] font-bold shrink-0 transition-all',
+                        useStationAlfaCoins
+                          ? 'border-blue-400 bg-blue-600 text-white'
+                          : 'border-slate-700 bg-[#0b1222] text-slate-300'
+                      )}
+                    >
+                      {useStationAlfaCoins ? '✓ Coins Aplicados' : 'Usar AlfaCoins'}
+                    </button>
+                  </div>
+                )}
+
+              {/* Tarjeta de Saldo Pase Alfa del Cliente */}
+              {activeManageClient && isClientWithApp(activeManageClient) && (
+                <div className="rounded-xl border border-blue-500/40 bg-blue-600/10 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Wallet className="h-4 w-4 text-blue-400 shrink-0" />
+                      <div>
+                        <p className="text-xs font-bold text-white">
+                          Saldo Pase Alfa: ${formatMoney(clientWalletAvailable)} MXN
+                        </p>
+                        <p className="text-[11px] text-slate-300 font-sans">
+                          {clientWalletAvailable > 0
+                            ? walletAmountToApply > 0
+                              ? remainingAfterWallet <= 0
+                                ? `Cubre el 100% del servicio ($${formatMoney(walletAmountToApply)})`
+                                : `Aplica -$${formatMoney(walletAmountToApply)} • Resta $${formatMoney(remainingAfterWallet)} por cobrar`
+                              : 'Toca "Aplicar Saldo" para descontarlo de esta cuenta'
+                            : 'Sin saldo disponible • Puede recargar ahora mismo contigo'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {clientWalletAvailable > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setUseClientWallet((prev) => !prev)}
+                          className={cn(
+                            'px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all',
+                            useClientWallet
+                              ? 'border-blue-400 bg-blue-600 text-white'
+                              : 'border-slate-700 bg-[#0b1222] text-slate-300'
+                          )}
+                        >
+                          {useClientWallet ? '✓ Saldo Aplicado' : 'Aplicar Saldo'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWalletTopupTargetClient(activeManageClient);
+                          setIsWalletTopupOpen(true);
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-blue-400/50 bg-[#141e38] hover:bg-blue-600/20 text-[11px] font-bold text-blue-200"
+                      >
+                        + Recargar
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Selector de método para el remanente o propina */}
+              {(remainingAfterWallet > 0 || effectiveStationTip > 0 || walletAmountToApply <= 0) && (
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('mercadopago')}
+                    className={cn(
+                      'p-3 rounded-xl border text-xs font-bold flex flex-col items-center gap-1.5 transition-all',
+                      paymentMethod === 'mercadopago'
+                        ? 'border-blue-500 bg-[#202A49] text-white'
+                        : 'border-slate-800 bg-[#0b1222] text-slate-400'
+                    )}
+                  >
+                    <CreditCard className="h-4 w-4 text-blue-400" />
+                    <span>Terminal</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('efectivo')}
+                    className={cn(
+                      'p-3 rounded-xl border text-xs font-bold flex flex-col items-center gap-1.5 transition-all',
+                      paymentMethod === 'efectivo'
+                        ? 'border-blue-500 bg-[#202A49] text-white'
+                        : 'border-slate-800 bg-[#0b1222] text-slate-400'
+                    )}
+                  >
+                    <Banknote className="h-4 w-4 text-slate-300" />
+                    <span>Efectivo</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('transferencia')}
+                    className={cn(
+                      'p-3 rounded-xl border text-xs font-bold flex flex-col items-center gap-1.5 transition-all',
+                      paymentMethod === 'transferencia'
+                        ? 'border-blue-500 bg-[#202A49] text-white'
+                        : 'border-slate-800 bg-[#0b1222] text-slate-400'
+                    )}
+                  >
+                    <Building2 className="h-4 w-4 text-slate-300" />
+                    <span>SPEI</span>
+                  </button>
+                </div>
+              )}
 
               {/* Propina */}
               <div className="space-y-2">
@@ -2162,7 +3120,7 @@ function EstacionContent() {
               </div>
 
               {/* Calculadora rápida de cambio en Efectivo */}
-              {paymentMethod === 'efectivo' && (
+              {paymentMethod === 'efectivo' && (remainingAfterWallet > 0 || effectiveStationTip > 0) && (
                 <div className="rounded-xl border border-slate-800 bg-[#0b1222] p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-slate-300 font-semibold">Billete recibido (calcula cambio):</span>
@@ -2186,27 +3144,27 @@ function EstacionContent() {
                     onChange={(e) => setCashReceivedStr(e.target.value)}
                     className="h-9 text-xs font-sans bg-[#090f1d] border-slate-700 text-white"
                   />
-                  {Number(cashReceivedStr) >= manageFinancials.pendingToCollect + effectiveStationTip && (
+                  {Number(cashReceivedStr) >= remainingAfterWallet + effectiveStationTip && (
                     <div className="flex items-center justify-between text-xs font-bold text-blue-400 font-sans pt-1">
                       <span>Cambio a devolver de tu caja:</span>
                       <span>
                         $
                         {formatMoney(
                           Number(cashReceivedStr) -
-                            (manageFinancials.pendingToCollect + effectiveStationTip)
+                            (remainingAfterWallet + effectiveStationTip)
                         )}{' '}
                         MXN
                       </span>
                     </div>
                   )}
                   <p className="text-[10px] text-slate-400">
-                    El importe del servicio (${formatMoney(manageFinancials.pendingToCollect)}) quedará registrado en tu caja individual para tu corte semanal.
+                    El importe en efectivo (${formatMoney(remainingAfterWallet)}) quedará registrado en tu caja individual para tu corte semanal.
                   </p>
                 </div>
               )}
 
               {/* Datos SPEI */}
-              {paymentMethod === 'transferencia' && (
+              {paymentMethod === 'transferencia' && (remainingAfterWallet > 0 || effectiveStationTip > 0) && (
                 <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 p-3.5 space-y-1 text-xs font-sans">
                   <p className="font-bold text-white">Datos Oficiales para Transferencia SPEI:</p>
                   <p className="text-slate-300">Banco: {bankInfo.bank || 'Configurar en Ajustes → Pagos'}</p>
@@ -2219,9 +3177,19 @@ function EstacionContent() {
               )}
 
               <div className="flex items-center justify-between pt-2 border-t border-slate-800 font-sans">
-                <span className="text-xs text-slate-300">Total con propina:</span>
+                <span className="text-xs text-slate-300">
+                  {walletAmountToApply > 0 && remainingAfterWallet <= 0 && effectiveStationTip <= 0
+                    ? 'Cubierto con Saldo Pase Alfa:'
+                    : 'Total a cobrar ahora (con propina):'}
+                </span>
                 <span className="text-xl font-black text-white">
-                  ${formatMoney(manageFinancials.pendingToCollect + effectiveStationTip)} MXN
+                  $
+                  {formatMoney(
+                    walletAmountToApply > 0 && remainingAfterWallet <= 0 && effectiveStationTip <= 0
+                      ? walletAmountToApply
+                      : remainingAfterWallet + effectiveStationTip
+                  )}{' '}
+                  MXN
                 </span>
               </div>
 
@@ -2233,11 +3201,13 @@ function EstacionContent() {
                 className="w-full h-11 text-xs sm:text-sm font-bold"
               >
                 {isSubmittingSale && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-                {paymentMethod === 'mercadopago'
-                  ? 'Enviar Cobro a Terminal Point Smart'
-                  : paymentMethod === 'efectivo'
-                  ? 'Confirmar Efectivo Recibido y Cerrar'
-                  : 'Confirmar Transferencia Verificada y Cerrar'}
+                {walletAmountToApply > 0 && remainingAfterWallet <= 0 && effectiveStationTip <= 0
+                  ? `Confirmar Liquidación con Saldo Pase Alfa ($${formatMoney(walletAmountToApply)})`
+                  : paymentMethod === 'mercadopago'
+                    ? `Enviar $${formatMoney(remainingAfterWallet + effectiveStationTip)} a Terminal Point Smart`
+                    : paymentMethod === 'efectivo'
+                      ? `Confirmar Efectivo Recibido ($${formatMoney(remainingAfterWallet + effectiveStationTip)}) y Cerrar`
+                      : `Confirmar SPEI ($${formatMoney(remainingAfterWallet + effectiveStationTip)}) y Cerrar`}
               </Button>
             </div>
           )}
@@ -2568,6 +3538,23 @@ function EstacionContent() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* ==================== MODAL RECARGA DE SALDO PASE ALFA DESDE ESTACIÓN ==================== */}
+      <WalletTopupModal
+        isOpen={isWalletTopupOpen}
+        onOpenChange={setIsWalletTopupOpen}
+        client={walletTopupTargetClient}
+        localId={activeLocalId}
+        collectedByBarber={activeBarber}
+      />
+
+      {/* ==================== MODAL ESCÁNER QR / BENEFICIOS DESDE ESTACIÓN ==================== */}
+      <QRScannerModal
+        isOpen={isStationQrOpen}
+        onOpenChange={setIsStationQrOpen}
+        fromCashbox={true}
+        onApplyToSale={handleStationQrApplied}
+      />
     </div>
   );
 }

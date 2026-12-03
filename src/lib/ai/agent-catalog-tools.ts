@@ -461,14 +461,14 @@ export const consultarPoliticasYTerminosTool = ai.defineTool(
 
       const resumenTerminos =
         '1. Tolerancia máxima de 5 minutos para iniciar la cita. Tras 5 min sin presencia ni aviso previo, se marca como "No Show" y se libera el espacio.\n' +
-        '2. Anticipos de garantía: Aplican para citas iguales o mayores a $190 MXN (o servicios específicos). Se abonan en línea por Mercado Pago o transferencia y se descuentan del total en recepción.\n' +
-        '3. Cancelaciones y Reagendaciones: Si se notifica con al menos 2 horas de anticipación, el 100% del anticipo se guarda como saldo a favor válido por 30 días. Cancelaciones con menos de 2 horas o No-Show causan la pérdida del anticipo.\n' +
+        '2. Anticipos de garantía: Aplican para citas iguales o mayores a $190 MXN, horario de apertura (10:00 a 10:30 AM) o servicios específicos. Pueden cubrirse con Saldo Pase Alfa o en línea por Mercado Pago y se descuentan del total al liquidar.\n' +
+        '3. Cancelaciones y Reagendaciones: Si se notifica con al menos 2 horas de anticipación, el 100% del anticipo regresa íntegro a tu Saldo Pase Alfa (sin fecha de vencimiento) para futuras citas o productos. Cancelaciones con menos de 2 horas o No-Show causan la retención del anticipo.\n' +
         '4. Si la barbería debe cancelar por causas de fuerza mayor, el cliente recibe reagendación prioritaria o el reembolso del 100% de su anticipo.\n' +
         '5. Derecho de admisión y respeto mutuo en el establecimiento.';
 
       const politicaCancelacionYAnticipos =
-        '• Con aviso de 2 horas o más: Tu anticipo queda 100% respaldado como saldo a favor en tu cuenta para reagendar en los siguientes 30 días.\n' +
-        '• Con menos de 2 horas o inasistencia (No Show tras 5 min de tolerancia): Se pierde el anticipo por concepto de apartado y tiempo reservado del barbero.\n' +
+        '• Con aviso de 2 horas o más: Tu anticipo se abona al 100% en tu Saldo Pase Alfa (sin fecha de vencimiento) para reagendar o pagar cualquier servicio o producto cuando gustes.\n' +
+        '• Con menos de 2 horas o inasistencia (No Show tras 5 min de tolerancia): Se retiene el anticipo por concepto de apartado y tiempo reservado del barbero.\n' +
         '• Por causas imputables a la barbería: Reagendación prioritaria inmediata o devolución del 100% del anticipo pagado.';
 
       const resumenPrivacidad =

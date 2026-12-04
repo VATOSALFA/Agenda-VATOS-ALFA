@@ -3103,8 +3103,8 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
             setReservationId(prev => initialData.reservationId || (prev && (!initialData.items || initialData.items.length === 0) ? prev : undefined));
             const initialCartItems: CartItem[] = (initialData.items || []).map(item => {
                 const tipo = 'duration' in item ? 'servicio' : 'producto';
-                // Prioritize 'precio_original' or 'precio' over master price list
-                const precio = (item as any).precio_original || (item as any).precio || (tipo === 'servicio' ? (item as ServiceType).price : (item as Product).public_price);
+                // Prioritize 'precio' (custom edited reservation price) over 'precio_original' and master price list
+                const precio = (item as any).precio ?? (item as any).precio_original ?? (tipo === 'servicio' ? (item as ServiceType).price : (item as Product).public_price);
                 const nombre = tipo === 'servicio' ? (item as ServiceType).name : (item as Product).nombre;
                 const presentation_id = tipo === 'producto' ? (item as Product).presentation_id : undefined;
                 const rawDiscVal = (item as any).discountValue ?? (item as any).descuento_porcentaje;

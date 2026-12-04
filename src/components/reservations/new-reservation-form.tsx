@@ -236,6 +236,7 @@ export function NewReservationForm({
   const [isClientStatsExpanded, setIsClientStatsExpanded] = useState<boolean>(false);
   const [isDepositRuleExpanded, setIsDepositRuleExpanded] = useState<boolean>(false);
   const lastInitializedIdRef = useRef<string | null>(null);
+  const isCustomPriceRef = useRef<boolean>(false);
   const { user, db } = useAuth();
   const { selectedLocalId } = useLocal();
 
@@ -470,12 +471,13 @@ export function NewReservationForm({
         }
       }
     });
-    const rawPriceNum = Number(watchedPrice) || 0;
-    // Si la suma de los servicios seleccionados es mayor al campo precio (ej. al cambiar un servicio en modo edición o antes de que se sincronice el watch), usar siempre la suma real
-    if (itemsSum > 0 && (rawPriceNum <= 0 || itemsSum !== rawPriceNum)) {
-      return itemsSum;
+    const rawPriceNum = Number(watchedPrice);
+    if (watchedPrice !== undefined && String(watchedPrice).trim() !== '' && !Number.isNaN(rawPriceNum)) {
+      if (rawPriceNum > 0 || isCustomPriceRef.current) {
+        return Math.round(rawPriceNum * 100) / 100;
+      }
     }
-    return rawPriceNum > 0 ? rawPriceNum : itemsSum;
+    return itemsSum;
   }, [watchedPrice, watchedItems, servicesMap, products]);
 
   const isAnticipoRequiredDueToOpeningHour = !isClientExempt && isOpeningHourRuleActive && isOpeningHourSelected;
@@ -920,6 +922,7 @@ export function NewReservationForm({
   useEffect(() => {
     if (!isOpen) {
       lastInitializedIdRef.current = null;
+      isCustomPriceRef.current = false;
       setIsCalendarOpen(false);
       setDepositPaid(false);
       setManualDepositAmount('');
@@ -1017,6 +1020,30 @@ export function NewReservationForm({
         }];
       }
 
+      const initialCatalogSum = itemsToSet.reduce((sum, it: any) => {
+        const srv = services?.find((s) => s.id === it.servicio);
+        if (srv) return sum + Number(srv.price || 0);
+        const prd = products?.find((p) => p.id === it.servicio);
+        if (prd) return sum + Number(prd.public_price || 0);
+        return sum;
+      }, 0);
+      const initialSavedItemsSum = Array.isArray(initialData.items)
+        ? initialData.items.reduce((sum, i: any) => sum + Number(i.precio || 0), 0)
+        : 0;
+      const initialResolvedPrice =
+        Number(initialData.precio) > 0
+          ? Number(initialData.precio)
+          : Number((initialData as any).total) > 0
+            ? Number((initialData as any).total)
+            : initialSavedItemsSum > 0
+              ? initialSavedItemsSum
+              : initialCatalogSum;
+      isCustomPriceRef.current = Boolean(
+        isEditMode &&
+        initialCatalogSum > 0 &&
+        Math.abs(initialResolvedPrice - initialCatalogSum) > 0.01
+      );
+
       form.reset({
         ...initialData,
         cliente_id: initialData.cliente_id,
@@ -1027,7 +1054,7 @@ export function NewReservationForm({
         hora_fin_hora: endHour,
         hora_fin_minuto: endMinute,
         estado: initialData.estado || 'Reservado',
-        precio: initialData.precio || 0,
+        precio: initialResolvedPrice,
         notas: initialData.notas || '',
         nota_interna: initialData.nota_interna || '',
         notifications: {
@@ -1159,6 +1186,10 @@ export function NewReservationForm({
 
   useEffect(() => {
     const subscription = form.watch((value, { name, type }) => {
+      if (name === 'precio') {
+        isCustomPriceRef.current = true;
+        return;
+      }
       if (name && ['hora_fin_hora', 'hora_fin_minuto'].includes(name)) {
         const { items, hora_inicio_hora, hora_inicio_minuto, hora_fin_hora, hora_fin_minuto } = value;
         if (items && items.length > 0 && hora_inicio_hora && hora_inicio_minuto && hora_fin_hora && hora_fin_minuto) {
@@ -1233,10 +1264,15 @@ export function NewReservationForm({
           { totalPrice: 0, maxDuration: 0, durations: {} as Record<string, number> }
         );
 
-        // Auto-update price whenever services change or if current price is out of sync with service sum
-        const isServiceChange = name && (name.startsWith('items') && (name.endsWith('.servicio') || name === 'items'));
+        // Auto-update price only when services change (or initial auto-fill on new reservation without manual override)
+        const isServiceChange = Boolean(name && name.startsWith('items') && (name.endsWith('.servicio') || name === 'items'));
         const currentPriceVal = Number(form.getValues('precio')) || 0;
-        if (!isEditMode || isServiceChange || currentPriceVal !== totalPrice) {
+        if (isServiceChange) {
+          isCustomPriceRef.current = false;
+          if (currentPriceVal !== totalPrice) {
+            form.setValue('precio', totalPrice, { shouldValidate: true });
+          }
+        } else if (!isEditMode && !isCustomPriceRef.current && currentPriceVal <= 0 && totalPrice > 0) {
           form.setValue('precio', totalPrice, { shouldValidate: true });
         }
 
@@ -1320,6 +1356,13 @@ export function NewReservationForm({
       const globalStartMins = parseInt(data.hora_inicio_hora, 10) * 60 + parseInt(data.hora_inicio_minuto, 10);
       const profCurrentStartMins = new Map<string, number>();
 
+      const hasExplicitPrice =
+        data.precio !== undefined &&
+        data.precio !== '' &&
+        !Number.isNaN(Number(data.precio)) &&
+        Number(data.precio) >= 0;
+      const explicitPriceNum = hasExplicitPrice ? Math.round(Number(data.precio) * 100) / 100 : null;
+
       const itemsToSave = data.items.map((item: any, idx: number) => {
         // Try to find as service
         const service = services.find(s => s.id === item.servicio);
@@ -1332,8 +1375,8 @@ export function NewReservationForm({
         if (service) {
           id = service.id;
           name = service.name;
-          precio = data.items.length === 1
-            ? ((Number(data.precio) > 0 && Number(data.precio) >= (service.price || 0)) ? Number(data.precio) : (service.price || 0))
+          precio = data.items.length === 1 && explicitPriceNum !== null
+            ? explicitPriceNum
             : (service.price || 0);
           const customDur = service.durationPorProfesional?.[item.barbero_id || ''];
           duracion = item.duracion !== undefined ? item.duracion : (customDur !== undefined ? customDur : (service.duration || 0));
@@ -1343,14 +1386,14 @@ export function NewReservationForm({
           if (product) {
             id = product.id;
             name = product.nombre;
-            precio = data.items.length === 1
-              ? ((Number(data.precio) > 0 && Number(data.precio) >= (product.public_price || 0)) ? Number(data.precio) : (product.public_price || 0))
+            precio = data.items.length === 1 && explicitPriceNum !== null
+              ? explicitPriceNum
               : (product.public_price || 0);
             duracion = item.duracion !== undefined ? item.duracion : 0;
             tipo = 'producto';
           } else {
             name = item.servicio || '';
-            precio = data.items.length === 1 ? (data.precio || 0) : 0;
+            precio = data.items.length === 1 && explicitPriceNum !== null ? explicitPriceNum : 0;
           }
         }
 
@@ -1443,8 +1486,25 @@ export function NewReservationForm({
       const rawEffectiveDepositPaid = data._depositPaidOverride !== undefined
         ? data._depositPaidOverride
         : depositPaid;
+      // Si hay múltiples ítems pero se editó manualmente el Precio total, prorratear proporcionalmente para que Caja reciba el total real
+      if (itemsToSave.length > 1 && explicitPriceNum !== null) {
+        const currentItemsSum = itemsToSave.reduce((acc: number, it: any) => acc + (Number(it.precio) || 0), 0);
+        if (currentItemsSum > 0 && Math.abs(explicitPriceNum - currentItemsSum) > 0.01) {
+          let runningAllocated = 0;
+          for (let i = 0; i < itemsToSave.length; i++) {
+            if (i === itemsToSave.length - 1) {
+              itemsToSave[i].precio = Math.max(0, Math.round((explicitPriceNum - runningAllocated) * 100) / 100);
+            } else {
+              const proportional = Math.max(0, Math.round((explicitPriceNum * ((Number(itemsToSave[i].precio) || 0) / currentItemsSum)) * 100) / 100);
+              itemsToSave[i].precio = proportional;
+              runningAllocated += proportional;
+            }
+          }
+        }
+      }
+
       const itemsSumTotal = itemsToSave.reduce((acc: number, it: any) => acc + (Number(it.precio) || 0), 0);
-      const totalPrecioNum = Math.max(Number(data.precio) || 0, itemsSumTotal);
+      const totalPrecioNum = explicitPriceNum !== null ? explicitPriceNum : itemsSumTotal;
 
       const selectedClient = clients.find(c => c.id === data.cliente_id);
       const isSelectedClientExempt = Boolean(
@@ -2571,7 +2631,18 @@ export function NewReservationForm({
                       <FormLabel className="text-xs">Precio</FormLabel>
                       <div className="relative">
                         <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">$</span>
-                        <FormControl><Input type="number" className="pl-6" placeholder="0" {...field} /></FormControl>
+                        <FormControl>
+                          <Input
+                            type="number"
+                            className="pl-6"
+                            placeholder="0"
+                            {...field}
+                            onChange={(e) => {
+                              isCustomPriceRef.current = true;
+                              field.onChange(e);
+                            }}
+                          />
+                        </FormControl>
                       </div>
                       <FormMessage />
                     </FormItem>

@@ -81,11 +81,15 @@ export function CommissionPaymentModal({ isOpen, onOpenChange, onFormSubmit, dat
     }, [dateRange, todayStart, todayEnd, localId]);
 
     const startKey = dateRange?.from ? format(dateRange.from, 'yyyy-MM-dd') : format(todayStart, 'yyyy-MM-dd');
-    const { data: sales, loading: salesLoading } = useFirestoreQuery<Sale>('ventas', salesQueryConstraints ? `sales-commissions-${startKey}-${localId}` : undefined, ...(salesQueryConstraints || []));
-    const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales');
-    const { data: services, loading: servicesLoading } = useFirestoreQuery<Service>('servicios');
-    const { data: products, loading: productsLoading } = useFirestoreQuery<Product>('productos');
-    const { data: locales } = useFirestoreQuery<Local>('locales');
+    const { data: sales, loading: salesLoading } = useFirestoreQuery<Sale>(
+        isOpen && salesQueryConstraints ? 'ventas' : null,
+        salesQueryConstraints ? `sales-commissions-${startKey}-${localId}` : undefined,
+        ...(salesQueryConstraints || [])
+    );
+    const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>(isOpen ? 'profesionales' : null);
+    const { data: services, loading: servicesLoading } = useFirestoreQuery<Service>(isOpen ? 'servicios' : null);
+    const { data: products, loading: productsLoading } = useFirestoreQuery<Product>(isOpen ? 'productos' : null);
+    const { data: locales } = useFirestoreQuery<Local>(isOpen ? 'locales' : null);
 
     const isLoading = salesLoading || professionalsLoading || servicesLoading || productsLoading;
 
@@ -238,6 +242,26 @@ export function CommissionPaymentModal({ isOpen, onOpenChange, onFormSubmit, dat
         };
 
         combinedSales.forEach(sale => {
+            // Sucursal Automatizada (Sin Recepcionista): Descuento automático de efectivo cobrado en estación individual
+            // IMPORTANTE: Se evalúa ANTES de omitir recarga_monedero para que las recargas en efectivo cobradas por
+            // barberos en estación también se descuenten de su liquidación de comisiones (paridad con use-commissions-data).
+            const retainedCash = Number(sale.efectivo_retenido_barbero || 0);
+            if (
+                retainedCash > 0 &&
+                !sale.efectivo_descontado_en_comision &&
+                sale.cobrado_por_barbero_id &&
+                sale.pago_estado !== 'Pendiente'
+            ) {
+                const collectorProf = professionalMap.get(sale.cobrado_por_barbero_id);
+                if (collectorProf) {
+                    ensureProfessionalEntry(collectorProf.id, collectorProf.name);
+                    commissionsByProfessional[collectorProf.id].cashRetained += retainedCash;
+                    if (!commissionsByProfessional[collectorProf.id].cashRetainedSaleIds.includes(sale.id)) {
+                        commissionsByProfessional[collectorProf.id].cashRetainedSaleIds.push(sale.id);
+                    }
+                }
+            }
+
             if (sale.tipo_venta === 'recarga_monedero' || String(sale.id || '').startsWith('topup_')) {
                 return;
             }
@@ -248,19 +272,6 @@ export function CommissionPaymentModal({ isOpen, onOpenChange, onFormSubmit, dat
             const totalCovered = (sale.monto_pagado_real || 0) + (sale.anticipoPagado || 0) + Number((sale as any).descuento_alfacoins || 0) + walletCovered;
             if (sale.monto_pagado_real !== undefined && (sale.total - totalCovered) > 1) {
                 return;
-            }
-
-            // Sucursal Automatizada (Sin Recepcionista): Descuento automático de efectivo cobrado en estación individual
-            const retainedCash = Number(sale.efectivo_retenido_barbero || 0);
-            if (retainedCash > 0 && !sale.efectivo_descontado_en_comision && sale.cobrado_por_barbero_id) {
-                const collectorProf = professionalMap.get(sale.cobrado_por_barbero_id);
-                if (collectorProf) {
-                    ensureProfessionalEntry(collectorProf.id, collectorProf.name);
-                    commissionsByProfessional[collectorProf.id].cashRetained += retainedCash;
-                    if (!commissionsByProfessional[collectorProf.id].cashRetainedSaleIds.includes(sale.id)) {
-                        commissionsByProfessional[collectorProf.id].cashRetainedSaleIds.push(sale.id);
-                    }
-                }
             }
 
             const saleTip = (sale as any).propina || 0;
@@ -288,6 +299,35 @@ export function CommissionPaymentModal({ isOpen, onOpenChange, onFormSubmit, dat
                 });
             }
 
+            const saleAny = sale as any;
+            const saleLoyaltySnap = saleAny.lealtad_aplicada || {};
+            const saleBenefitId = String(saleAny.beneficio_id || saleAny.beneficio_aplicado_id || '').toLowerCase();
+            const saleBenefitTitle = String(saleAny.beneficio_titulo || saleAny.beneficio_aplicado || '').toLowerCase();
+            const saleBenefitFolio = String(saleAny.beneficio_folio || '').toUpperCase();
+
+            const isFreeCutSale =
+                Boolean(saleAny.corte_gratis_aplicado) ||
+                Boolean(saleLoyaltySnap.corte_gratis_canjeado) ||
+                saleBenefitId === 'decimo_corte' ||
+                saleBenefitFolio.startsWith('VA-CORTE-') ||
+                saleBenefitTitle.includes('10') ||
+                saleBenefitTitle.includes('décima') ||
+                saleBenefitTitle.includes('decima');
+
+            const isBirthdaySale =
+                Boolean(saleAny.regalo_cumpleanos_aplicado) ||
+                Boolean(saleLoyaltySnap.is_birthday_applied) ||
+                saleBenefitId === 'regalo_cumpleanos' ||
+                saleBenefitFolio.startsWith('VA-CUMPLE-') ||
+                saleBenefitTitle.includes('cumplea');
+
+            const isVipCourtesySale =
+                Boolean(saleAny.cortesia_vip_mensual_aplicada) ||
+                Boolean(saleLoyaltySnap.vip_monthly_courtesy_applied) ||
+                saleBenefitFolio.startsWith('VA-VIP-MES-') ||
+                saleBenefitTitle.includes('cortesía mensual') ||
+                saleBenefitTitle.includes('cortesia mensual');
+
             sale.items?.forEach((item, itemIndex) => {
                 if (!item.barbero_id || item.commissionPaid) return;
 
@@ -298,8 +338,27 @@ export function CommissionPaymentModal({ isOpen, onOpenChange, onFormSubmit, dat
 
                 const itemPrice = item.subtotal || item.precio || 0;
                 const itemDiscount = item.descuento?.monto || 0;
-                // If discounts affect commissions (default), subtract discount. Otherwise use gross price.
-                const finalItemPrice = discountsAffectCommissions ? (itemPrice - itemDiscount) : itemPrice;
+
+                const itemNameLower = String(item.nombre || '').toLowerCase();
+                const isFreeCutItem =
+                    Boolean((item as any).freeCutDiscountApplied) ||
+                    (isFreeCutSale && item.tipo === 'servicio' && itemDiscount > 0 && itemNameLower.includes('corte'));
+                const isBirthdayCourtesyItem =
+                    Boolean((item as any).birthdayDiscountApplied) ||
+                    (isBirthdaySale && itemDiscount > 0);
+                const isVipCourtesyItem =
+                    Boolean((item as any).vipMonthlyCourtesyItem) ||
+                    (isVipCourtesySale && item.tipo === 'servicio' && itemDiscount > 0 && itemNameLower.includes('barba'));
+
+                // Política Oficial VATOS ALFA: En cortesías oficiales del Pase Alfa (10.° Corte Gratis,
+                // Regalo de Cumpleaños y Barba Express VIP), la casa absorbe la cortesía y el barbero
+                // recibe su comisión íntegra sobre el precio regular del servicio.
+                const isOfficialClubCourtesyItem =
+                    isFreeCutItem || isBirthdayCourtesyItem || isVipCourtesyItem;
+
+                const finalItemPrice = isOfficialClubCourtesyItem
+                    ? itemPrice
+                    : (discountsAffectCommissions ? (itemPrice - itemDiscount) : itemPrice);
 
                 let commissionConfig = null;
 

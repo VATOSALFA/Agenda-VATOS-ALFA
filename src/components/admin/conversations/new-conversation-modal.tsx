@@ -14,7 +14,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, MessageCircle, Search, X, Check, Phone, User } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
-import { useFirestoreQuery } from '@/hooks/use-firestore';
+import { auth } from '@/lib/firebase-client';
 import type { Client } from '@/lib/types';
 
 interface NewConversationModalProps {
@@ -29,9 +29,42 @@ export function NewConversationModal({
   onClientSelected,
 }: NewConversationModalProps) {
   const { toast } = useToast();
-  const { data: clients, loading: clientsLoading } = useFirestoreQuery<Client>('clientes');
-
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [clients, setClients] = useState<Client[]>([]);
+  const [clientsLoading, setClientsLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setClientsLoading(true);
+      try {
+        const token = await auth?.currentUser?.getIdToken().catch(() => null);
+        const params = new URLSearchParams({
+          q: searchTerm.trim(),
+          allowEmpty: '1',
+          limit: '40',
+        });
+        const resp = await fetch(`/api/admin/clients-search?${params.toString()}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const payload = await resp.json();
+        if (!cancelled) {
+          setClients(Array.isArray(payload?.clients) ? payload.clients : []);
+        }
+      } catch (e) {
+        console.warn('[NewConversationModal] Error buscando clientes:', e);
+      } finally {
+        if (!cancelled) setClientsLoading(false);
+      }
+    }, searchTerm.trim() ? 200 : 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, searchTerm]);
+
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(0);
 

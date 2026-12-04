@@ -23,7 +23,7 @@ import { formatClientName } from './agenda-utils';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/firebase-auth-context';
 import { db } from '@/lib/firebase-client';
-import { collection, doc, getDoc, onSnapshot, query, updateDoc, where, getDocs, documentId } from 'firebase/firestore';
+import { collection, doc, getDoc, onSnapshot, query, updateDoc, where, limit, getDocs, documentId } from 'firebase/firestore';
 import {
   DEFAULT_BOOKING_RULES,
   DEFAULT_AVISOS_AGENDA_RULES,
@@ -285,9 +285,20 @@ export function OverdueNotificationsPopover({
       typeof window !== 'undefined' &&
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
+    const horizonDate = new Date(Date.now() + 21 * 24 * 60 * 60 * 1000);
+    const horizonStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Mexico_City',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(horizonDate);
+
     const qOnline = query(
       collection(db, 'reservas'),
-      where('fecha', '>=', todayStr)
+      where('fecha', '>=', todayStr),
+      where('fecha', '<=', horizonStr),
+      ...(selectedLocalId && selectedLocalId !== 'todos' ? [where('local_id', '==', selectedLocalId)] : []),
+      limit(250)
     );
 
     const unsub = onSnapshot(
@@ -322,7 +333,9 @@ export function OverdueNotificationsPopover({
       try {
         const qSandbox = query(
           collection(db, 'reservas_sandbox'),
-          where('fecha', '>=', todayStr)
+          where('fecha', '>=', todayStr),
+          where('fecha', '<=', horizonStr),
+          limit(100)
         );
         unsubSandbox = onSnapshot(qSandbox, (snap) => {
           const sandboxList: Reservation[] = [];
@@ -1131,7 +1144,7 @@ export function OverdueNotificationsPopover({
                   !isJanet && (canal.includes('app') || origen.includes('app') || canal.includes('mobile'));
 
                 const canalLabel = isJanet
-                  ? 'Janet'
+                  ? 'Janeth'
                   : isApp
                   ? 'App Móvil'
                   : canal.includes('agenda')
@@ -1178,7 +1191,7 @@ export function OverdueNotificationsPopover({
                             {isJanet ? (
                               <img
                                 src="/janet-avatar.png"
-                                alt="Janet"
+                                alt="Janeth"
                                 className="w-3.5 h-3.5 rounded-full object-cover shrink-0 ring-1 ring-blue-500/50"
                               />
                             ) : (

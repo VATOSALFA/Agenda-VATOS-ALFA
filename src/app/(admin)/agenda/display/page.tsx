@@ -148,8 +148,16 @@ export default function AgendaDisplayPage() {
     const reservationsQueryKey = useMemo(() => `display-reservations-${format(date, 'yyyy-MM-dd')}-${effectiveLocalId}`, [date, effectiveLocalId]);
     const blocksQueryKey = useMemo(() => `display-blocks-${format(date, 'yyyy-MM-dd')}-${effectiveLocalId}`, [date, effectiveLocalId]);
 
-    const { data: reservations } = useFirestoreQuery<Reservation>('reservas', reservationsQueryKey, ...(reservationsQueryConstraint || []));
-    const { data: timeBlocks } = useFirestoreQuery<TimeBlock>('bloqueos_horario', blocksQueryKey, ...(reservationsQueryConstraint || []));
+    const { data: reservations } = useFirestoreQuery<Reservation>(
+        effectiveLocalId ? 'reservas' : null,
+        reservationsQueryKey,
+        ...(reservationsQueryConstraint || [])
+    );
+    const { data: timeBlocks } = useFirestoreQuery<TimeBlock>(
+        effectiveLocalId ? 'bloqueos_horario' : null,
+        blocksQueryKey,
+        ...(reservationsQueryConstraint || [])
+    );
 
     useEffect(() => {
         if (!reservations || reservations.length === 0 || !db) return;

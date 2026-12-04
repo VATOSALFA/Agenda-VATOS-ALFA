@@ -167,6 +167,48 @@ function PromoMedia({ url, name, className, cover = true, muted = true, controls
     );
 }
 
+/**
+ * Pill aislado con su propio temporizador de 60s para evitar re-renderizar toda la landing.
+ */
+function HeroBranchStatusBadge({ effectiveBranchObj }: { effectiveBranchObj: any }) {
+    const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
+
+    useEffect(() => {
+        const timer = setInterval(() => {
+            setCurrentTime(new Date());
+        }, 60000);
+        return () => clearInterval(timer);
+    }, []);
+
+    const branchStatus = useMemo(
+        () => getBranchOperationalStatus(effectiveBranchObj, currentTime),
+        [effectiveBranchObj, currentTime]
+    );
+
+    return (
+        <div
+            className={cn(
+                "inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-bold uppercase tracking-wider mb-6 backdrop-blur-md transition-all duration-300 animate-in fade-in slide-in-from-top-4 duration-700",
+                branchStatus.isOpen
+                    ? "bg-blue-500/10 border border-blue-500/30 text-blue-400 shadow-[0_0_20px_rgba(59,130,246,0.25)]"
+                    : "bg-slate-900/80 border border-slate-700/80 text-slate-300 shadow-[0_0_15px_rgba(0,0,0,0.5)]"
+            )}
+        >
+            <span className="relative flex h-2 w-2">
+                {branchStatus.isOpen ? (
+                    <>
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span>
+                    </>
+                ) : (
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-red-400/90 shadow-[0_0_6px_rgba(248,113,113,0.6)]"></span>
+                )}
+            </span>
+            <span suppressHydrationWarning>{branchStatus.fullBadgeText}</span>
+        </div>
+    );
+}
+
 export default function LandingPageClient({ initialData }: { initialData?: PublicLandingData }) {
     const [services, setServices] = useState<any[]>(initialData?.services ?? []);
     const [professionals, setProfessionals] = useState<any[]>(initialData?.professionals ?? []);
@@ -178,24 +220,30 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
     const [promotions, setPromotions] = useState<any[]>(initialData?.promotions ?? []);
 
     // Filter active promotions (active and not expired)
-    const d = new Date();
-    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const activePromotions = promotions?.filter((p: any) => {
-        if (!p.active || (p.endDate && today > p.endDate)) return false;
-        if (p.mostrarEnWeb === false) return false;
-        const name = (p.name || p.titulo || '').toLowerCase();
-        if (p.id === 'DSVwbmEtiK1xJzJjwrqu' || p.id === 'promo_pase_alfa' || p.es_pase_alfa === true || name.includes('décima va por la casa') || name.includes('decima va por la casa')) return false;
-        return true;
-    }) || [];
+    const activePromotions = useMemo(() => {
+        const d = new Date();
+        const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        return promotions?.filter((p: any) => {
+            if (!p.active || (p.endDate && today > p.endDate)) return false;
+            if (p.mostrarEnWeb === false) return false;
+            const name = (p.name || p.titulo || '').toLowerCase();
+            if (p.id === 'DSVwbmEtiK1xJzJjwrqu' || p.id === 'promo_pase_alfa' || p.es_pase_alfa === true || name.includes('décima va por la casa') || name.includes('decima va por la casa')) return false;
+            return true;
+        }) || [];
+    }, [promotions]);
 
     // Sort and filter services
-    const sortedServices = services?.filter((s: any) => s.active && s.visible_en_web !== false).sort((a: any, b: any) => (a.order ?? 999) - (b.order ?? 999)) || [];
+    const sortedServices = useMemo(() => {
+        return services?.filter((s: any) => s.active && s.visible_en_web !== false).sort((a: any, b: any) => (a.order ?? 999) - (b.order ?? 999)) || [];
+    }, [services]);
 
     // Identify Package Categories
-    const packageCategoryIds = categories?.filter((c: any) => c.name.toLowerCase().includes('paquete') || c.name.toLowerCase().includes('package')).map((c: any) => c.id) || [];
+    const packageCategoryIds = useMemo(() => {
+        return categories?.filter((c: any) => c.name.toLowerCase().includes('paquete') || c.name.toLowerCase().includes('package')).map((c: any) => c.id) || [];
+    }, [categories]);
 
-    const regularServices = sortedServices.filter((s: any) => !packageCategoryIds.includes(s.category));
-    const packageServices = sortedServices.filter((s: any) => packageCategoryIds.includes(s.category));
+    const regularServices = useMemo(() => sortedServices.filter((s: any) => !packageCategoryIds.includes(s.category)), [sortedServices, packageCategoryIds]);
+    const packageServices = useMemo(() => sortedServices.filter((s: any) => packageCategoryIds.includes(s.category)), [sortedServices, packageCategoryIds]);
 
 
     const router = useRouter();
@@ -354,15 +402,6 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
         ? (currentBranchObj.name?.toLowerCase().includes('sombrerete') || currentBranchObj.name?.includes('Suc1') ? 'Sucursal Sombrerete' : currentBranchObj.name)
         : 'Sucursal Sombrerete';
 
-    // Reactividad en tiempo real para el horario y estado de apertura de la sucursal
-    const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
-    useEffect(() => {
-        const timer = setInterval(() => {
-            setCurrentTime(new Date());
-        }, 30000); // Recalcula cada 30 segundos
-        return () => clearInterval(timer);
-    }, []);
-
     const defaultBranchFallback = useMemo(() => ({
         name: 'Sucursal Sombrerete',
         address: 'Av. Sombrerete 1001, Col. Cipreses, Querétaro',
@@ -381,10 +420,6 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
 
     const effectiveBranchObj = currentBranchObj || defaultBranchFallback;
 
-    const branchStatus = useMemo(() => {
-        return getBranchOperationalStatus(effectiveBranchObj, currentTime);
-    }, [effectiveBranchObj, currentTime]);
-
     const websiteSettings = settingsData?.find((d: any) => d.id === 'website') || {};
     const companyName = empresa?.[0]?.name || 'VATOS ALFA Barber Shop';
     const companySlogan = websiteSettings.slogan || empresa?.[0]?.slogan || 'No es solo un corte. Es tu mejor versión.';
@@ -393,25 +428,42 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
     const logoUrl = empresa?.[0]?.logo_url;
     const iconUrl = empresa?.[0]?.icon_url;
 
-    // Calificación dinámica de Google Maps sincronizada con la sucursal activa
+    const initialPlaceId = currentBranchObj?.placeId || currentBranchObj?.google_place_id || websiteSettings?.googlePlaceId || 'ChIJxQ4hagBb04URwQM4y5UsX-U';
     const [googleRatingData, setGoogleRatingData] = useState<{
         rating: number;
         userRatingCount: number | null;
         googleMapsUri: string;
-    }>({
-        rating: Number(currentBranchObj?.googleRating || websiteSettings?.googleRating || 4.5),
-        userRatingCount: currentBranchObj?.googleReviewCount || websiteSettings?.googleReviewCount || 102,
-        googleMapsUri: `https://www.google.com/maps/place/?q=place_id:ChIJxQ4hagBb04URwQM4y5UsX-U`,
+    }>(() => {
+        const ssrRating = initialData?.googleRating;
+        if (ssrRating && typeof ssrRating.rating === 'number') {
+            return {
+                rating: ssrRating.rating,
+                userRatingCount: ssrRating.userRatingCount ?? 102,
+                googleMapsUri: ssrRating.googleMapsUri || `https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(initialPlaceId)}`,
+            };
+        }
+        return {
+            rating: Number(currentBranchObj?.googleRating || websiteSettings?.googleRating || 4.5),
+            userRatingCount: currentBranchObj?.googleReviewCount || websiteSettings?.googleReviewCount || 102,
+            googleMapsUri: `https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(initialPlaceId)}`,
+        };
     });
 
     useEffect(() => {
+        const defaultServerPlaceId =
+            initialData?.locales?.[0]?.placeId ||
+            initialData?.locales?.[0]?.google_place_id ||
+            websiteSettings?.googlePlaceId ||
+            'ChIJxQ4hagBb04URwQM4y5UsX-U';
+        if (initialData?.googleRating && initialPlaceId === defaultServerPlaceId) {
+            return;
+        }
         let isMounted = true;
         const branchQuery = currentBranchObj?.address
             ? `${companyName} ${currentBranchObj.address}`
             : 'VATOS ALFA Barber Shop Av. Sombrerete 1001, Col. Cipreses, Querétaro';
-        const branchPlaceId = currentBranchObj?.placeId || currentBranchObj?.google_place_id || websiteSettings?.googlePlaceId || 'ChIJxQ4hagBb04URwQM4y5UsX-U';
 
-        fetch(`/api/google-rating?query=${encodeURIComponent(branchQuery)}${branchPlaceId ? `&placeId=${encodeURIComponent(branchPlaceId)}` : ''}`)
+        fetch(`/api/google-rating?query=${encodeURIComponent(branchQuery)}${initialPlaceId ? `&placeId=${encodeURIComponent(initialPlaceId)}` : ''}`)
             .then(res => res.ok ? res.json() : null)
             .then(data => {
                 if (!isMounted || !data) return;
@@ -421,7 +473,7 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
                         ? data.rating
                         : (!isNaN(customRating) && customRating > 0 ? customRating : (data.rating || 4.5)),
                     userRatingCount: data.userRatingCount ?? currentBranchObj?.googleReviewCount ?? websiteSettings?.googleReviewCount ?? 102,
-                    googleMapsUri: data.googleMapsUri || `https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(branchPlaceId)}`,
+                    googleMapsUri: data.googleMapsUri || `https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(initialPlaceId)}`,
                 });
             })
             .catch(() => {});
@@ -429,7 +481,7 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
         return () => {
             isMounted = false;
         };
-    }, [currentBranchObj, companyName, websiteSettings?.googleRating, websiteSettings?.googleReviewCount, websiteSettings?.googlePlaceId]);
+    }, [initialPlaceId, currentBranchObj, companyName, websiteSettings?.googleRating, websiteSettings?.googleReviewCount, initialData?.googleRating, initialData?.locales]);
 
     // Segmenta el slogan para aplicar el acento de degradado azul institucional a la segunda parte
     const sloganParts = useMemo(() => {
@@ -543,16 +595,19 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
     const totalItems = cart.length + productCart.length;
 
     // Filter Professionals by Selected Branch
-    let filteredProfessionals = professionals?.filter((p: any) => p.active && !p.deleted && p.acceptsOnline && (!selectedBranch || p.local_id === selectedBranch)) || [];
-    
-    // Manual reorder: Swap 1st (index 0) and 3rd (index 2) positions as requested
-    if (filteredProfessionals.length >= 3) {
-        const result = [...filteredProfessionals];
-        const temp = result[0];
-        result[0] = result[2];
-        result[2] = temp;
-        filteredProfessionals = result;
-    }
+    const filteredProfessionals = useMemo(() => {
+        let list = professionals?.filter((p: any) => p.active && !p.deleted && p.acceptsOnline && (!selectedBranch || p.local_id === selectedBranch)) || [];
+
+        // Manual reorder: Swap 1st (index 0) and 3rd (index 2) positions as requested
+        if (list.length >= 3) {
+            const result = [...list];
+            const temp = result[0];
+            result[0] = result[2];
+            result[2] = temp;
+            list = result;
+        }
+        return list;
+    }, [professionals, selectedBranch]);
 
     const heroRef = useRef<HTMLElement>(null);
     const { scrollYProgress: heroScroll } = useScroll({
@@ -907,26 +962,7 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
                         {/* Contenedor Central del Hero (Alineado verticalmente al centro) */}
                         <div className="my-auto py-6 sm:py-10 max-w-4xl flex flex-col items-center">
                             {/* 1. Pill Superior en Vivo (Horario y Estado Real de la Sucursal) */}
-                            <div
-                                className={cn(
-                                    "inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-bold uppercase tracking-wider mb-6 backdrop-blur-md transition-all duration-300 animate-in fade-in slide-in-from-top-4 duration-700",
-                                    branchStatus.isOpen
-                                        ? "bg-blue-500/10 border border-blue-500/30 text-blue-400 shadow-[0_0_20px_rgba(59,130,246,0.25)]"
-                                        : "bg-slate-900/80 border border-slate-700/80 text-slate-300 shadow-[0_0_15px_rgba(0,0,0,0.5)]"
-                                )}
-                            >
-                                <span className="relative flex h-2 w-2">
-                                    {branchStatus.isOpen ? (
-                                        <>
-                                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
-                                            <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span>
-                                        </>
-                                    ) : (
-                                        <span className="relative inline-flex rounded-full h-2 w-2 bg-red-400/90 shadow-[0_0_6px_rgba(248,113,113,0.6)]"></span>
-                                    )}
-                                </span>
-                                <span suppressHydrationWarning>{branchStatus.fullBadgeText}</span>
-                            </div>
+                            <HeroBranchStatusBadge effectiveBranchObj={effectiveBranchObj} />
 
                             {/* 2. Titular con Acento de Luz (Azul Institucional Vatos Alfa Puro) */}
                             <h1 className="text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-black tracking-tight text-white mb-6 leading-[1.1] animate-in slide-in-from-bottom-5 duration-700">
@@ -1696,7 +1732,7 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
                                                     className="w-full text-xs text-blue-600 hover:text-blue-700 hover:bg-blue-50 transition-colors flex items-center justify-center gap-1.5 font-semibold"
                                                 >
                                                     <Bot className="h-4 w-4 text-blue-600" />
-                                                    <span>Chatear con Recepción / Janet</span>
+                                                    <span>Chatear con Recepción / Janeth</span>
                                                 </Button>
                                             </CardFooter>
                                         </Card>

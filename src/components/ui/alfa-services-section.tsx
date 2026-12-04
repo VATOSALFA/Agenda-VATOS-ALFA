@@ -20,80 +20,17 @@ interface AlfaServicesSectionProps {
 }
 
 /**
- * Componente que envuelve cada tarjeta de servicio para animarla
- * hacia los bordes laterales (izq/der) conforme se hace scroll y va saliendo por la parte superior.
+ * Contenedor ligero para tarjetas de servicio sin listeners `useScroll` por tarjeta,
+ * manteniendo 60 FPS en scroll móvil de gama media.
  */
 function ScrollDepartingCard({
   children,
-  index,
-  columns,
 }: {
   children: React.ReactNode;
   index: number;
   columns: number;
 }) {
-  const cardRef = useRef<HTMLDivElement>(null);
-  const { scrollYProgress } = useScroll({
-    target: cardRef,
-    offset: ['start end', 'end start'],
-  });
-
-  // Cálculo de dirección e intensidad según la columna donde se ubica la tarjeta
-  const { xDir, factor, rot } = useMemo(() => {
-    const colIndex = index % columns;
-
-    if (columns <= 2) {
-      // Móvil / Pantallas pequeñas (2 columnas)
-      // 0 = izquierda (-1), 1 = derecha (+1)
-      return {
-        xDir: colIndex === 0 ? -1 : 1,
-        factor: 1,
-        rot: colIndex === 0 ? -5 : 5,
-      };
-    }
-
-    if (columns === 3) {
-      // Tablet (3 columnas): Izquierda, Centro, Derecha
-      if (colIndex === 0) return { xDir: -1, factor: 1.1, rot: -5 };
-      if (colIndex === 2) return { xDir: 1, factor: 1.1, rot: 5 };
-      return { xDir: 0, factor: 0.1, rot: 0 };
-    }
-
-    // Desktop (4 columnas): Apertura orgánica simétrica (tipo puertas francesas / abanico)
-    if (colIndex === 0) return { xDir: -1, factor: 1.35, rot: -7 };
-    if (colIndex === 1) return { xDir: -1, factor: 0.5, rot: -2.5 };
-    if (colIndex === 2) return { xDir: 1, factor: 0.5, rot: 2.5 };
-    return { xDir: 1, factor: 1.35, rot: 7 };
-  }, [index, columns]);
-
-  const maxDistance = columns <= 2 ? 150 : 280;
-  const targetX = xDir * factor * maxDistance;
-
-  // Curvas de animación al hacer scroll:
-  // - De 0 a 0.62: neutral y nítido (x: 0, scale: 1, opacity: 1, rot: 0) mientras el título y los filtros salen de la pantalla
-  // - De 0.62 a 0.86: justo cuando la fila de imágenes va a salir por arriba, se abre fluidamente hacia los bordes laterales
-  // - De 0.68 a 0.86: se desvanece de forma elegante al alcanzar el borde superior
-  const x = useTransform(scrollYProgress, [0, 0.62, 0.86], [0, 0, targetX]);
-  const rotate = useTransform(scrollYProgress, [0, 0.62, 0.86], [0, 0, rot]);
-  const scale = useTransform(scrollYProgress, [0, 0.62, 0.86], [1, 1, 0.90]);
-  const opacity = useTransform(scrollYProgress, [0, 0.68, 0.86], [1, 1, 0]);
-  const pointerEvents = useTransform(scrollYProgress, (p) => (p > 0.84 ? 'none' : 'auto')) as any;
-
-  return (
-    <motion.div
-      ref={cardRef}
-      style={{
-        x,
-        rotate,
-        scale,
-        opacity,
-        pointerEvents,
-      }}
-      className="w-full will-change-transform"
-    >
-      {children}
-    </motion.div>
-  );
+  return <div className="w-full">{children}</div>;
 }
 
 /**

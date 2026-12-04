@@ -48,7 +48,6 @@ import { Checkbox } from '../ui/checkbox';
 import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
 import { useLocal } from '@/contexts/local-context';
 import { useAuth } from '@/contexts/firebase-auth-context';
-import { Combobox } from '../ui/combobox';
 import { ScrollArea } from '../ui/scroll-area';
 import {
   Command,
@@ -279,27 +278,29 @@ export function NewReservationForm({
     return parsed ? format(parsed, 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd');
   }, [watchedDate]);
 
-  const { data: clients, loading: clientsLoading, setKey: setClientQueryKey } = useFirestoreQuery<Client>('clientes');
-  const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales', where('active', '==', true));
-  const { data: services, loading: servicesLoading } = useFirestoreQuery<ServiceType>('servicios', where('active', '==', true));
+  const { data: clients, loading: clientsLoading, setKey: setClientQueryKey } = useFirestoreQuery<Client>(isOpen ? 'clientes' : null);
+  const { data: rawProfessionals = [], loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales');
+  const { data: rawServices = [], loading: servicesLoading } = useFirestoreQuery<ServiceType>('servicios');
+  const professionals = useMemo(() => rawProfessionals.filter(p => p.active === true), [rawProfessionals]);
+  const services = useMemo(() => rawServices.filter(s => s.active === true), [rawServices]);
   const { data: locales } = useFirestoreQuery<Local>('locales');
   const { data: serviceCategories } = useFirestoreQuery<any>('categorias_servicios');
   const { data: products } = useFirestoreQuery<Product>('productos');
   const { data: allReservations, loading: reservationsLoading } = useFirestoreQuery<Reservation>(
-    'reservas',
+    isOpen ? 'reservas' : null,
     `reservations-form-${selectedDateStr}-${selectedLocalId}`,
     where('fecha', '==', selectedDateStr)
   );
   const { data: allTimeBlocks, loading: blocksLoading } = useFirestoreQuery<TimeBlock>(
-    'bloqueos_horario',
+    isOpen ? 'bloqueos_horario' : null,
     `blocks-form-${selectedDateStr}-${selectedLocalId}`,
     where('fecha', '==', selectedDateStr)
   );
-  const { data: reminderSettingsData, loading: reminderSettingsLoading } = useFirestoreQuery<ReminderSettings>('configuracion', undefined, where('__name__', '==', 'recordatorios'));
-  const { data: agendaSettingsData, loading: agendaSettingsLoading } = useFirestoreQuery<AgendaSettings>('configuracion', undefined, where('__name__', '==', 'agenda'));
-  const { data: bookingRulesData } = useFirestoreQuery<ReglasReservasConfig>('configuracion', undefined, where('__name__', '==', 'reglas_reservas'));
+  const { data: reminderSettingsData, loading: reminderSettingsLoading } = useFirestoreQuery<ReminderSettings>(isOpen ? 'configuracion' : null, 'recordatorios-cfg', where('__name__', '==', 'recordatorios'));
+  const { data: agendaSettingsData, loading: agendaSettingsLoading } = useFirestoreQuery<AgendaSettings>(isOpen ? 'configuracion' : null, 'agenda-cfg', where('__name__', '==', 'agenda'));
+  const { data: bookingRulesData } = useFirestoreQuery<ReglasReservasConfig>(isOpen ? 'configuracion' : null, 'reglas-reservas-cfg', where('__name__', '==', 'reglas_reservas'));
   const { data: specialJourneys, loading: specialJourneysLoading } = useFirestoreQuery<any>(
-    'jornadas_especiales',
+    isOpen ? 'jornadas_especiales' : null,
     `special-form-${selectedDateStr}-${selectedLocalId}`,
     where('fecha', '==', selectedDateStr)
   );
@@ -1762,32 +1763,6 @@ export function NewReservationForm({
       }
 
       success = true; // Mark as successful if we reach here
-
-      // Notification logic after successful save - only for production real bookings
-      if (data.notifications?.whatsapp_notification && !isEditMode && !isTargetSandbox) {
-        const client = clients.find(c => c.id === data.cliente_id);
-        const professional = filteredProfessionals.find(p => p.id === data.items[0]?.barbero_id);
-        if (client?.telefono && professional) {
-          const fullDateStr = `${format(data.fecha, "dd 'de' MMMM", { locale: es })} a las ${hora_inicio}`;
-          // No need to await this, it can run in the background
-          fetch('/api/send-message', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              to: client.telefono,
-              contentSid: 'HX6162105c1002a6cf84fa345393869746',
-              contentVariables: {
-                '1': client.nombre,
-                '2': dataToSave.servicio!,
-                '3': fullDateStr,
-                '4': professional.publicName || professional.name,
-              },
-            }),
-          }).catch(waError => {
-            console.warn("WhatsApp notification failed to send:", waError);
-          });
-        }
-      }
 
     } catch (error) {
       console.error('Error guardando la reserva: ', error);

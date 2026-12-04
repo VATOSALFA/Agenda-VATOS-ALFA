@@ -110,8 +110,8 @@ import {
 import { isClientWithApp } from '@/lib/client-app-helper';
 import { useLocal } from '@/contexts/local-context';
 import { useAuth } from '@/contexts/firebase-auth-context';
-import { Combobox } from '../ui/combobox';
 import { Skeleton } from '../ui/skeleton';
+import { findReferrerClientByCodeIndexed } from '@/lib/client-lookup';
 
 const WhatsAppIcon = ({ className }: { className?: string }) => (
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512" fill="currentColor" className={className}>
@@ -172,6 +172,7 @@ interface CartItem {
     vipMonthlyCourtesyItem?: boolean;
     addedByVipMonthly?: boolean;
     promoDiscountApplied?: boolean;
+    freeCutDiscountApplied?: boolean;
 }
 
 const saleSchema = (total: number) => z.object({
@@ -1306,7 +1307,10 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
 
     const unsubscribeRef = useRef<() => void | undefined>(undefined);
 
-    const { data: clients, loading: clientsLoading } = useFirestoreQuery<Client>('clientes', clientQueryKey);
+    const { data: clients, loading: clientsLoading } = useFirestoreQuery<Client>(
+        isOpen ? 'clientes' : null,
+        clientQueryKey
+    );
     const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales');
     const { data: users, loading: usersLoading } = useFirestoreQuery<User>('usuarios');
     const { data: services, loading: servicesLoading } = useFirestoreQuery<ServiceType>('servicios');
@@ -2437,18 +2441,8 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
             }
 
             // 2. Corroborar en la base de datos oficial que el código pertenezca a un miembro activo de la App
-            let clientsPool = clients || [];
-            let match = findMatchingReferrerClient(clientsPool, rawCode);
-
-            if ((!match.hostClient || match.error) && db) {
-                try {
-                    const freshSnap = await getDocs(collection(db, 'clientes'));
-                    clientsPool = freshSnap.docs.map(d => ({ id: d.id, ...d.data() } as Client));
-                    match = findMatchingReferrerClient(clientsPool, rawCode);
-                } catch (e) {
-                    console.warn('Error verificando código de invitación en Firestore:', e);
-                }
-            }
+            // Usando búsqueda indexada + caché server-side para evitar descargar toda la colección `clientes`
+            const match = await findReferrerClientByCodeIndexed(db, rawCode, clients || []);
 
             const { hostClient, parsed, error } = match;
             if (!hostClient || error) {
@@ -2962,11 +2956,21 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
             const clientEmail = selectedClient?.correo || '';
             const clientPhone = selectedClient?.telefono || '';
 
+            let authTokenHeader = '';
+            try {
+                const tok = await user?.getIdToken?.();
+                if (tok) authTokenHeader = `Bearer ${tok}`;
+            } catch {}
+
             const res = await fetch('/api/mercadopago/preference', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(authTokenHeader ? { Authorization: authTokenHeader } : {}),
+                },
                 body: JSON.stringify({
                     reservationId: reservationId || undefined,
+                    posWalkInOrPartial: true,
                     items: [
                         {
                             title: `Cobro Vatos Alfa - ${itemsDesc.slice(0, 50)}`,
@@ -3732,7 +3736,7 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
                                         clienteNombre: comp.name || '',
                                         isJuntosBenefit: true,
                                         juntosMode: 'companions_single_ticket',
-                                        sucursal: 'Sombrerete',
+                                        sucursal: locales.find(l => l.id === form.getValues('local_id'))?.name || 'Sucursal',
                                         ...(finalizedSaleId ? { ventaId: finalizedSaleId } : {}),
                                         rewardCoins: juntosCoins,
                                         recompensaAcreditada: true,
@@ -3827,7 +3831,7 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
                                         ...(member.data?.grupoTitularId ? { grupoTitularId: member.data.grupoTitularId } : {}),
                                         ...(member.data?.grupoTitularNombre ? { grupoTitularNombre: member.data.grupoTitularNombre } : {}),
                                         ...(member.data?.telefono ? { telefono: member.data.telefono } : {}),
-                                        sucursal: member.data?.sucursal || 'Sombrerete',
+                                        sucursal: member.data?.sucursal || locales.find(l => l.id === form.getValues('local_id'))?.name || 'Sucursal',
                                         fechaStr: member.data?.fechaStr || todayStr,
                                         anio: member.data?.anio || now.getFullYear(),
                                         ...(memberVentaId ? { ventaId: memberVentaId } : {}),
@@ -3943,7 +3947,7 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
                         fecha_canje_dia: todayStr,
                         fechaStr: todayStr,
                         anio: now.getFullYear(),
-                        sucursal: 'Sombrerete',
+                        sucursal: locales.find(l => l.id === form.getValues('local_id'))?.name || 'Sucursal',
                         ...(finalizedSaleId ? { ventaId: finalizedSaleId } : {}),
                         clienteId: clientId || selectedClient.id,
                         clienteNombre: `${selectedClient.nombre} ${selectedClient.apellido || ''}`.trim(),
@@ -4528,7 +4532,10 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
                             tipo: itemDiscountType,
                             monto: itemDiscountAmount
                         },
-                        commissionPaid: item.commissionPaid
+                        commissionPaid: item.commissionPaid,
+                        ...(item.freeCutDiscountApplied ? { freeCutDiscountApplied: true } : {}),
+                        ...(item.birthdayDiscountApplied ? { birthdayDiscountApplied: true } : {}),
+                        ...(item.vipMonthlyCourtesyItem ? { vipMonthlyCourtesyItem: true } : {}),
                     };
                 });
 
@@ -4612,7 +4619,7 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
                             codigo_referido: appliedBenefit.referralCode || null,
                             referrer_id: appliedBenefit.referrerId || null,
                             referrer_name: appliedBenefit.referrerName || null,
-                            descuento_porcentaje: appliedBenefit.isReferralBenefit ? REFERRAL_DISCOUNT_PERCENT : null,
+                            descuento_porcentaje: appliedBenefit.isReferralBenefit ? Number(referralConfig?.descuento_amigo_pct ?? REFERRAL_DISCOUNT_PERCENT) : null,
                             canjeado_en: Timestamp.now()
                         }
                     } : {}),
@@ -5347,7 +5354,10 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
                             tipo: itemDiscountType,
                             monto: itemDiscountAmount
                         },
-                        commissionPaid: item.commissionPaid
+                        commissionPaid: item.commissionPaid,
+                        ...(item.freeCutDiscountApplied ? { freeCutDiscountApplied: true } : {}),
+                        ...(item.birthdayDiscountApplied ? { birthdayDiscountApplied: true } : {}),
+                        ...(item.vipMonthlyCourtesyItem ? { vipMonthlyCourtesyItem: true } : {}),
                     };
                 });
 
@@ -5416,7 +5426,7 @@ export function NewSaleSheet({ isOpen, onOpenChange, initialData, onSaleComplete
                             codigo_referido: appliedBenefit.referralCode || null,
                             referrer_id: appliedBenefit.referrerId || null,
                             referrer_name: appliedBenefit.referrerName || null,
-                            descuento_porcentaje: appliedBenefit.isReferralBenefit ? REFERRAL_DISCOUNT_PERCENT : null,
+                            descuento_porcentaje: appliedBenefit.isReferralBenefit ? Number(referralConfig?.descuento_amigo_pct ?? REFERRAL_DISCOUNT_PERCENT) : null,
                             canjeado_en: Timestamp.now()
                         }
                     } : {}),

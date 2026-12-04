@@ -26,6 +26,7 @@ import { db, functions, httpsCallable } from '@/lib/firebase-client';
 import { useAuth } from '@/contexts/firebase-auth-context';
 import { useLocal } from '@/contexts/local-context';
 import { useFirestoreQuery } from '@/hooks/use-firestore';
+import { useClientSearch } from '@/lib/client-lookup';
 import { useToast } from '@/hooks/use-toast';
 import { cn, formatMoney } from '@/lib/utils';
 import { isClientWithApp } from '@/lib/client-app-helper';
@@ -119,16 +120,19 @@ export function WalletTopupModal({
   const [isConfigLoading, setIsConfigLoading] = useState(false);
   const [isProgramPaused, setIsProgramPaused] = useState(false);
 
-  const shouldLoadClientsList = isOpen && !initialClient;
-  const { data: allClients = [], loading: clientsLoading } = useFirestoreQuery<Client>(
-    'clientes',
-    shouldLoadClientsList ? 'wallet-topup-clients' : undefined
-  );
-  const { data: locales = [] } = useFirestoreQuery<Local>('locales');
-  const { data: terminals = [], loading: terminalsLoading } = useFirestoreQuery<any>('terminales');
-
+  const [clientSearchTerm, setClientSearchTerm] = useState<string>('');
   const [pickedClientId, setPickedClientId] = useState<string>('');
   const [liveClientData, setLiveClientData] = useState<Client | null>(initialClient);
+
+  const shouldLoadClientsList = isOpen && !initialClient;
+  const { clients: allClients = [], loading: clientsLoading } = useClientSearch(clientSearchTerm, {
+    enabled: shouldLoadClientsList,
+    requireApp: true,
+    limit: 30,
+    selectedClient: liveClientData,
+  });
+  const { data: locales = [] } = useFirestoreQuery<Local>(isOpen ? 'locales' : null);
+  const { data: terminals = [], loading: terminalsLoading } = useFirestoreQuery<any>(isOpen ? 'terminales' : null);
 
   const [selectedPackageId, setSelectedPackageId] = useState<string>('');
   const [customAmountStr, setCustomAmountStr] = useState<string>('');
@@ -167,11 +171,24 @@ export function WalletTopupModal({
       return;
     }
     const currentLocal = locales.find((l) => l.id === resolvedLocalId);
-    const mainTerm = (currentLocal as any)?.terminal_id || (currentLocal as any)?.mainTerminalId;
-    if (mainTerm && terminals.some((t: any) => t.id === mainTerm)) {
-      setSelectedTerminalId(mainTerm);
+    const localAny = currentLocal as any;
+    const preferredTerminalIds = [
+      localAny?.estacionTerminalId,
+      localAny?.kioscoTerminalId,
+      localAny?.terminal_id,
+      localAny?.mainTerminalId,
+    ].filter(Boolean);
+    const matchedPreferred = preferredTerminalIds.find((tid) =>
+      terminals.some((t: any) => t.id === tid)
+    );
+    const sameLocalTerminals = resolvedLocalId
+      ? terminals.filter((t: any) => !t.local_id || t.local_id === resolvedLocalId)
+      : terminals;
+    const fallbackTerm = sameLocalTerminals[0]?.id || terminals[0].id;
+    if (matchedPreferred) {
+      setSelectedTerminalId(matchedPreferred);
     } else if (!selectedTerminalId || !terminals.some((t: any) => t.id === selectedTerminalId)) {
-      setSelectedTerminalId(terminals[0].id);
+      setSelectedTerminalId(fallbackTerm);
     }
   }, [terminals, locales, resolvedLocalId, selectedTerminalId]);
 
@@ -188,7 +205,10 @@ export function WalletTopupModal({
         const normalized = normalizeSaldoPaseAlfaConfig(data.saldo_pase_alfa_config);
         setConfig(normalized);
 
-        const privs = Array.isArray(data.privilegios) ? data.privilegios : [];
+        const privs = [
+          ...(Array.isArray(data.beneficios_detallados) ? data.beneficios_detallados : []),
+          ...(Array.isArray(data.privilegios) ? data.privilegios : []),
+        ];
         const saldoPriv = privs.find(
           (p: any) =>
             p?.id === 'saldo_pase_alfa' ||
@@ -901,6 +921,7 @@ export function WalletTopupModal({
                   <ClientInput
                     value={pickedClientId}
                     onChange={(id) => setPickedClientId(id)}
+                    onSearchChange={setClientSearchTerm}
                     clients={appEligibleClients}
                     loading={clientsLoading}
                   />

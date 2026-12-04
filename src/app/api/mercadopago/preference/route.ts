@@ -1,7 +1,7 @@
 import { MercadoPagoConfig, Preference } from 'mercadopago';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/firebase-server';
-import { checkRateLimit, getRequestIp } from '@/lib/server-auth';
+import { checkRateLimit, getRequestIp, verifyStaffAccess } from '@/lib/server-auth';
 
 let cachedMpToken: { token: string; expiresAt: number } | null = null;
 
@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
 
         const db = getDb();
         let reservationId = body?.reservationId ? String(body.reservationId).trim() : '';
-        if (reservationId && !/^[a-zA-Z0-9_-]{4,64}$/.test(reservationId)) {
+        if (reservationId && (!/^[a-zA-Z0-9_-]{4,64}$/.test(reservationId) || reservationId.startsWith('topup_'))) {
             return NextResponse.json({ error: 'Identificador de reserva inválido.' }, { status: 400 });
         }
 
@@ -238,11 +238,25 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'Monto o artículos inválidos para generar pago.' }, { status: 400 });
         }
 
+        // Permitir cobros POS autenticados (walk-in, combinado o parcial en Caja)
         if (serverCalculatedMinAmount <= 0) {
-            return NextResponse.json(
-                { error: 'No se encontraron servicios o reserva válida en catálogo para procesar el pago.' },
-                { status: 400 }
-            );
+            let isAuthorizedPosStaff = false;
+            try {
+                await verifyStaffAccess();
+                isAuthorizedPosStaff = true;
+            } catch {
+                isAuthorizedPosStaff = false;
+            }
+
+            if (isAuthorizedPosStaff && requestedTotal >= 1 && requestedTotal <= 50000) {
+                serverCalculatedMinAmount = Math.round(requestedTotal * 100) / 100;
+                serverCalculatedFullAmount = serverCalculatedMinAmount;
+            } else {
+                return NextResponse.json(
+                    { error: 'No se encontraron servicios o reserva válida en catálogo para procesar el pago.' },
+                    { status: 400 }
+                );
+            }
         }
 
         if (requestedTotal + 1 < serverCalculatedMinAmount) {
@@ -371,7 +385,7 @@ export async function POST(req: NextRequest) {
             statement_descriptor: "VATOS ALFA",
             expires: true,
             expiration_date_from: new Date().toISOString(),
-            expiration_date_to: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+            expiration_date_to: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
             payment_methods: {
                 installments: 1,
                 excluded_payment_types: [{ id: "ticket" }]

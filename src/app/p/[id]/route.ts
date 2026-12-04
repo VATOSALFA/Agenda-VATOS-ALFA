@@ -480,26 +480,55 @@ export async function GET(
       } catch (_) {}
     }
 
-    const itemsSum = Array.isArray(resData.items)
+    let itemsSum = Array.isArray(resData.items)
       ? resData.items.reduce(
           (acc: number, it: any) =>
             acc + Number(it.precio || it.price || 0) * Number(it.cantidad || 1),
           0
         )
       : 0;
-    const totalAmount = Number(resData.precio || itemsSum || resData.total || 0);
-    const alreadyPaid = Math.max(0, Number(resData.anticipo_pagado || resData.anticipoPagado || 0));
+    let totalAmount = Number(resData.total_grupo || resData.precio || itemsSum || resData.total || 0);
+    let alreadyPaid = Math.max(0, Number(resData.anticipo_pagado || resData.anticipoPagado || 0));
+
+    // Soporte multi-barbero ("Por Separado"): sumar totales y anticipos de todo el grupo vinculado
+    const groupIds: string[] = Array.isArray(resData.grupo_reservas_ids)
+      ? Array.from(new Set(resData.grupo_reservas_ids.map((id: any) => String(id || '').trim()).filter(Boolean)))
+      : [];
+    let groupServicesNames: string[] = [];
+    if (groupIds.length > 1) {
+      const groupSnaps = await Promise.all(
+        groupIds.map((gid) => db.collection('reservas').doc(gid).get())
+      );
+      let grpTotal = 0;
+      let grpPaid = 0;
+      for (const gDoc of groupSnaps) {
+        if (!gDoc.exists) continue;
+        const g = gDoc.data() || {};
+        const gItemsSum = Array.isArray(g.items)
+          ? g.items.reduce((a: number, it: any) => a + Number(it.precio || it.price || 0) * Number(it.cantidad || 1), 0)
+          : 0;
+        grpTotal += Number(g.total || g.precio || gItemsSum || 0);
+        grpPaid += Math.max(0, Number(g.anticipo_pagado || g.anticipoPagado || 0));
+        if (g.servicio) groupServicesNames.push(String(g.servicio));
+      }
+      if (grpTotal > 0) totalAmount = Math.max(totalAmount, grpTotal);
+      alreadyPaid = Math.max(alreadyPaid, grpPaid);
+    }
+
     const depositAmount =
+      Number(resData.monto_anticipo_grupo || 0) ||
       Number(resData.anticipo_esperado || resData.monto_anticipo || 0) ||
       Math.round(totalAmount * 0.5) ||
       100;
     const baseTargetAmount = mode === 'full' && totalAmount > 0 ? totalAmount : depositAmount;
-    const targetAmount = Math.max(1, Math.round((baseTargetAmount - alreadyPaid) * 100) / 100);
+    const targetAmount = Math.max(1, Math.round((baseTargetAmount - (groupIds.length > 1 ? 0 : alreadyPaid)) * 100) / 100);
 
     const servicesText =
-      Array.isArray(resData.items) && resData.items.length > 0
-        ? resData.items.map((i: any) => i.nombre || i.servicio).filter(Boolean).join(', ')
-        : resData.servicio || 'Servicio de Barbería';
+      groupServicesNames.length > 1
+        ? groupServicesNames.join(' + ')
+        : Array.isArray(resData.items) && resData.items.length > 0
+          ? resData.items.map((i: any) => i.nombre || i.servicio).filter(Boolean).join(', ')
+          : resData.servicio || 'Servicio de Barbería';
 
     // Si ya existe un link generado hace menos de 25 minutos Y coincide exactamente en monto y servicios actuales, reutilizarlo de inmediato
     const existingLink =
@@ -585,7 +614,7 @@ export async function GET(
         statement_descriptor: 'VATOS ALFA',
         expires: true,
         expiration_date_from: new Date().toISOString(),
-        expiration_date_to: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+        expiration_date_to: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
         payment_methods: {
           installments: 1,
           excluded_payment_types: [{ id: 'ticket' }],
@@ -598,6 +627,7 @@ export async function GET(
         auto_return: 'approved',
         metadata: {
           reservation_id: resolvedDocId,
+          ...(groupIds.length > 1 ? { grupo_reservas_ids: JSON.stringify(groupIds) } : {}),
         },
         notification_url: 'https://vatosalfa.com/api/mercado-pago-webhook',
       },

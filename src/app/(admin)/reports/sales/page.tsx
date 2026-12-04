@@ -17,6 +17,8 @@ import { es } from 'date-fns/locale';
 import { where, Timestamp } from 'firebase/firestore';
 import type { Sale, Service, ServiceCategory, SaleItem, Role, Profesional, Client } from '@/lib/types';
 import { useAuth } from '@/contexts/firebase-auth-context';
+import { db } from '@/lib/firebase-client';
+import { batchFetchClientsMap } from '@/lib/client-lookup';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
 
@@ -96,7 +98,6 @@ export default function SalesReportPage() {
     const { data: servicesRaw, loading: servicesLoading } = useFirestoreQuery<Service>('servicios');
     const { data: categories, loading: categoriesLoading } = useFirestoreQuery<ServiceCategory>('categorias_servicios');
     const { data: professionalsRaw, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales');
-    const { data: clients } = useFirestoreQuery<Client>('clientes');
 
     const services = useMemo(() => {
         return [...(servicesRaw || [])].sort((a, b) => a.name.localeCompare(b.name));
@@ -375,7 +376,9 @@ export default function SalesReportPage() {
         }
 
         const profMap = new Map(professionals.map(p => [p.id, p.name]));
-        const clientMap = new Map((clients || []).map(c => [c.id, c.nombre]));
+        const clientMap = db
+            ? await batchFetchClientsMap(db, sales.map(s => s.cliente_id))
+            : new Map<string, Client>();
 
         const salesData = sales.map(sale => {
             const dateObj = sale.fecha_hora_venta?.toDate ? sale.fecha_hora_venta.toDate() : new Date();
@@ -397,7 +400,7 @@ export default function SalesReportPage() {
                 'ID Venta': sale.id,
                 'Fecha': format(dateObj, 'yyyy-MM-dd'),
                 'Hora': format(dateObj, 'HH:mm'),
-                'Cliente': clientMap.get(sale.cliente_id) || sale.client?.nombre || 'General / Sin Registrar',
+                'Cliente': clientMap.get(sale.cliente_id)?.nombre || sale.client?.nombre || 'General / Sin Registrar',
                 'Profesional(es)': profs || 'N/A',
                 'Conceptos': itemsStr || 'N/A',
                 'Método de Pago': sale.metodo_pago || 'Efectivo',

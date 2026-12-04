@@ -638,7 +638,7 @@ function ClientProfileContent({
       if (res.success) {
         toast({
           title: '🔔 Recordatorio enviado',
-          description: 'Janet ha enviado el mensaje con los 3 botones al chat del cliente.',
+          description: 'Janeth ha enviado el mensaje con los 3 botones al chat del cliente.',
         });
       } else {
         toast({
@@ -1159,7 +1159,7 @@ export default function ConversationsDashboardPage() {
       }
     };
   }, []);
-  const [assistantName, setAssistantName] = useState<string>('Janet');
+  const [assistantName, setAssistantName] = useState<string>('Janeth');
   const [sofiaConfig, setSofiaConfig] = useState<any>(null);
 
   useEffect(() => {
@@ -1335,7 +1335,7 @@ export default function ConversationsDashboardPage() {
       if (res.success) {
         toast({
           title: '🔔 Recordatorio enviado',
-          description: 'Janet ha enviado el mensaje interactivo con los 3 botones a este chat.',
+          description: 'Janeth ha enviado el mensaje interactivo con los 3 botones a este chat.',
         });
       } else {
         toast({
@@ -2104,7 +2104,7 @@ export default function ConversationsDashboardPage() {
           });
         } else {
           toast({
-            title: '🎤 Janet escuchó la nota de voz',
+            title: '🎤 Janeth escuchó la nota de voz',
             description: res.audioTranscription
               ? `Transcripción: "${res.audioTranscription}"`
               : `Duración: ${durationStr}`,
@@ -2506,8 +2506,8 @@ export default function ConversationsDashboardPage() {
           });
         } else if (!res.replied && res.status === 'humano_al_mando') {
           toast({
-            title: 'Janet pausada en este chat',
-            description: 'El chat está en modo Recepción / Humano. Activa el interruptor "Janet Auto" arriba a la derecha para que responda automáticamente.',
+            title: 'Janeth pausada en este chat',
+            description: 'El chat está en modo Recepción / Humano. Activa el interruptor "Janeth Auto" arriba a la derecha para que responda automáticamente.',
           });
         }
       } catch (err: any) {
@@ -4378,7 +4378,7 @@ export default function ConversationsDashboardPage() {
                               <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span>
                             </span>
                             <span className="text-xs font-semibold text-red-400">
-                              Grabando nota de voz ({sendRole === 'cliente' ? 'Cliente → Janet' : 'Recepción'})...
+                              Grabando nota de voz ({sendRole === 'cliente' ? 'Cliente → Janeth' : 'Recepción'})...
                             </span>
                             <span className="text-xs font-sans font-bold bg-red-500/20 text-red-300 px-2 py-0.5 rounded-md">
                               {Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, '0')}
@@ -4536,7 +4536,7 @@ export default function ConversationsDashboardPage() {
                             disabled={(sendRole === 'recepcion' && !canReply) || isSendingStaff || isProcessingAI || isUploadingImage || isRecordingAudio}
                             title={
                               sendRole === 'cliente'
-                                ? 'Grabar audio como cliente (Janet lo escuchará y responderá)'
+                                ? 'Grabar audio como cliente (Janeth lo escuchará y responderá)'
                                 : 'Grabar nota de voz'
                             }
                           >
@@ -5188,7 +5188,7 @@ export default function ConversationsDashboardPage() {
                     onClick={() => startVoiceRecording('simulator')}
                     disabled={isSimProcessing || isUploadingImage}
                     className="h-8 w-8 text-slate-400 hover:text-white hover:bg-white/10 rounded-lg"
-                    title="Grabar nota de voz para Janet"
+                    title="Grabar nota de voz para Janeth"
                   >
                     <Mic className="w-4 h-4 text-slate-400" />
                   </Button>

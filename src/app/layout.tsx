@@ -2,7 +2,6 @@ import type { ReactNode } from 'react';
 import './globals.css';
 import { Inter } from 'next/font/google';
 import { Toaster } from '@/components/ui/toaster';
-import { MercadoPagoProvider } from '@/components/sales/mercado-pago-provider';
 import { LocalProvider } from '@/contexts/local-context';
 import { AuthProvider } from '@/contexts/firebase-auth-context';
 import { ThemeProvider } from '@/components/layout/theme-provider';
@@ -89,13 +88,11 @@ export default async function RootLayout({
           <AuthProvider>
             <AuthGuard>
               <ThemeProvider initialTheme={companyBootstrap.theme}>
-                <MercadoPagoProvider>
-                  <NetworkStatusIndicator />
-                  <PwaUpdateBanner />
-                  <SeasonalEffectsWebOverlay initialConfig={seasonalConfig} />
-                  {children}
-                  <Toaster />
-                </MercadoPagoProvider>
+                <NetworkStatusIndicator />
+                <PwaUpdateBanner />
+                <SeasonalEffectsWebOverlay initialConfig={seasonalConfig} />
+                {children}
+                <Toaster />
               </ThemeProvider>
             </AuthGuard>
           </AuthProvider>

@@ -48,7 +48,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { db, functions, httpsCallable } from '@/lib/firebase-client';
-import { getClientWalletBalance } from '@/lib/wallet-config';
+import {
+  DEFAULT_SALDO_PASE_ALFA_CONFIG,
+  getClientWalletBalance,
+  normalizeSaldoPaseAlfaConfig,
+  type SaldoPaseAlfaConfig,
+} from '@/lib/wallet-config';
 import { useAuth } from '@/contexts/firebase-auth-context';
 import { useLocal } from '@/contexts/local-context';
 import { useFirestoreQuery } from '@/hooks/use-firestore';
@@ -80,6 +85,8 @@ import {
   DEFAULT_DECIMA_CONFIG,
   evaluateClientAlfaTier,
   formatJuntosDaysEs,
+  resolveClientBirthdayGifts,
+  validateClientBirthdayForBenefit,
   type AlfaCoinsConfig,
   type DecimaCorteConfig,
 } from '@/lib/benefit-security';
@@ -176,8 +183,10 @@ function KioskContent() {
   // Configuración dinámica de Pase Alfa en Kiosco
   const [coinsConfig, setCoinsConfig] = useState<AlfaCoinsConfig>(DEFAULT_COINS_CONFIG);
   const [decimaConfig, setDecimaConfig] = useState<DecimaCorteConfig>(DEFAULT_DECIMA_CONFIG);
+  const [saldoConfig, setSaldoConfig] = useState<SaldoPaseAlfaConfig>(DEFAULT_SALDO_PASE_ALFA_CONFIG);
   const [nivelesConfig, setNivelesConfig] = useState<any>(null);
   const [targetStampsConfig, setTargetStampsConfig] = useState<number>(10);
+  const [kioskBirthdayBenefit, setKioskBirthdayBenefit] = useState<any | null>(null);
 
   // Success summary
   const [completionInfo, setCompletionInfo] = useState<{
@@ -290,6 +299,9 @@ function KioskContent() {
       }
       if (d?.niveles_config) {
         setNivelesConfig(d.niveles_config);
+      }
+      if (d?.saldo_pase_alfa_config) {
+        setSaldoConfig(normalizeSaldoPaseAlfaConfig(d.saldo_pase_alfa_config));
       }
       if (d?.sellosRequeridos) {
         setTargetStampsConfig(Number(d.sellosRequeridos) || 10);
@@ -553,12 +565,28 @@ function KioskContent() {
 
       setVerifiedAppClientId(res.client.id);
       setActiveClient(res.client);
-      if (getClientWalletBalance(res.client) > 0) {
+      if (saldoConfig.activo !== false && getClientWalletBalance(res.client) > 0) {
         setUseKioskWallet(true);
+      } else {
+        setUseKioskWallet(false);
       }
       if (res.detectedBenefit?.benefitId === 'decimo_corte') {
         setUseKioskFreeCut(true);
         setKioskFreeCutFolio(res.detectedBenefit.folio);
+      } else if (
+        res.detectedBenefit?.benefitId === 'regalo_cumpleanos' ||
+        String(res.detectedBenefit?.folio || '').includes('CUMPLE')
+      ) {
+        const bdayEval = validateClientBirthdayForBenefit(res.client);
+        if (bdayEval.isEligible) {
+          setKioskBirthdayBenefit(res.detectedBenefit);
+        } else {
+          toast({
+            variant: 'destructive',
+            title: 'Regalo de cumpleaños aún no disponible',
+            description: bdayEval.rejectionReason || 'No cumple los requisitos vigentes del mes.',
+          });
+        }
       }
       setKioskManualQrCode('');
       playSmartChime('payment_ok');
@@ -572,10 +600,18 @@ function KioskContent() {
     // Caso B: Identificación inicial en Check-in o Walk-in
     if (res.isAppQrVerified) {
       setVerifiedAppClientId(res.client.id);
-      setUseKioskWallet(getClientWalletBalance(res.client) > 0);
+      setUseKioskWallet(saldoConfig.activo !== false && getClientWalletBalance(res.client) > 0);
       if (res.detectedBenefit?.benefitId === 'decimo_corte') {
         setUseKioskFreeCut(true);
         setKioskFreeCutFolio(res.detectedBenefit.folio);
+      } else if (
+        res.detectedBenefit?.benefitId === 'regalo_cumpleanos' ||
+        String(res.detectedBenefit?.folio || '').includes('CUMPLE')
+      ) {
+        const bdayEval = validateClientBirthdayForBenefit(res.client);
+        if (bdayEval.isEligible) {
+          setKioskBirthdayBenefit(res.detectedBenefit);
+        }
       }
     } else {
       setVerifiedAppClientId(null);
@@ -583,6 +619,7 @@ function KioskContent() {
       setUseKioskAlfaCoins(false);
       setUseKioskFreeCut(false);
       setKioskFreeCutFolio(null);
+      setKioskBirthdayBenefit(null);
     }
 
     setKioskManualQrCode('');
@@ -718,38 +755,83 @@ function KioskContent() {
 
   // Cálculo del carrito y saldo a pagar en Checkout
   const checkoutSummary = useMemo(() => {
-    const applyFreeCutIfEligible = (baseList: SmartCartItem[]) => {
-      if (!isKioskAppVerified || !useKioskFreeCut || !kioskFreeCutStatus.canApply) {
-        return { items: baseList, freeCutApplied: false, freeCutDiscountMxn: 0 };
-      }
-      let applied = false;
+    const applyKioskBenefitsIfEligible = (baseList: SmartCartItem[]) => {
+      let currentList = [...baseList];
+      let freeCutApplied = false;
       let freeDiscountMxn = 0;
-      const mapped = baseList.map((it) => {
-        if (applied || it.tipo !== 'servicio') return it;
-        const srvObj = activeServices.find((s) => s.id === it.id);
-        const cat = String(srvObj?.category || '').toLowerCase();
-        const nm = String(it.nombre || '').toLowerCase();
-        const isPkg =
-          Boolean((srvObj as any)?.isPackage) ||
-          cat.includes('paquete') ||
-          nm.includes('paquete') ||
-          nm.includes('ritual');
-        const isHaircut = nm.includes('corte') && !nm.includes('barba');
-        if (isPkg || !isHaircut) return it;
-        applied = true;
-        const unitPrice = Number(it.precio || 0);
-        freeDiscountMxn = unitPrice;
-        return {
-          ...it,
-          freeCutDiscountApplied: true,
-          descuento: {
-            valor: unitPrice,
-            tipo: 'monto' as const,
-            monto: unitPrice,
-          },
-        };
-      });
-      return { items: mapped, freeCutApplied: applied, freeCutDiscountMxn: freeDiscountMxn };
+
+      if (isKioskAppVerified && useKioskFreeCut && kioskFreeCutStatus.canApply) {
+        const allowCombo = decimaConfig.solo_corte_individual === false;
+        const fixedCap =
+          decimaConfig.cobertura_tipo === 'monto_fijo' && Number(decimaConfig.cobertura_monto) > 0
+            ? Number(decimaConfig.cobertura_monto)
+            : 0;
+        currentList = currentList.map((it) => {
+          if (freeCutApplied || it.tipo !== 'servicio') return it;
+          const srvObj = activeServices.find((s) => s.id === it.id);
+          const cat = String(srvObj?.category || '').toLowerCase();
+          const nm = String(it.nombre || '').toLowerCase();
+          const isPkg =
+            Boolean((srvObj as any)?.isPackage) ||
+            cat.includes('paquete') ||
+            nm.includes('paquete') ||
+            nm.includes('ritual');
+          const isHaircut = nm.includes('corte') && !nm.includes('barba');
+          if (!allowCombo && (isPkg || !isHaircut)) return it;
+          freeCutApplied = true;
+          const unitPrice = Number(it.precio || 0);
+          const discountAmt = fixedCap > 0 ? Math.min(unitPrice, fixedCap) : unitPrice;
+          freeDiscountMxn = discountAmt;
+          return {
+            ...it,
+            freeCutDiscountApplied: true,
+            descuento: {
+              valor: discountAmt,
+              tipo: 'monto' as const,
+              monto: discountAmt,
+            },
+          };
+        });
+      }
+
+      if (isKioskAppVerified && kioskBirthdayBenefit && !freeCutApplied && activeClient) {
+        const bdayEval = validateClientBirthdayForBenefit(activeClient);
+        if (bdayEval.isEligible) {
+          const tierId = evaluateClientAlfaTier(activeClient, nivelesConfig).tierId;
+          const opts = resolveClientBirthdayGifts(
+            tierId === 'gold' || tierId === 'vip' ? tierId : 'member'
+          );
+          const chosen = opts[0];
+          if (chosen && chosen.tipo !== 'alfa_coins') {
+            let bdayApplied = false;
+            currentList = currentList.map((it) => {
+              if (bdayApplied || it.tipo !== 'servicio') return it;
+              bdayApplied = true;
+              const unitPrice = Number(it.precio || 0);
+              let dAmt = unitPrice;
+              if (chosen.descuentoTipo === 'percentage' && Number(chosen.descuentoValor) > 0) {
+                dAmt = Math.round(unitPrice * (Number(chosen.descuentoValor) / 100) * 100) / 100;
+              } else if (chosen.descuentoTipo === 'fixed' && Number(chosen.descuentoValor) > 0) {
+                dAmt = Math.min(unitPrice, Number(chosen.descuentoValor));
+              }
+              if (Number(chosen.topeMonto) > 0) {
+                dAmt = Math.min(dAmt, Number(chosen.topeMonto));
+              }
+              return {
+                ...it,
+                birthdayDiscountApplied: true,
+                descuento: {
+                  valor: dAmt,
+                  tipo: 'monto' as const,
+                  monto: dAmt,
+                },
+              };
+            });
+          }
+        }
+      }
+
+      return { items: currentList, freeCutApplied, freeCutDiscountMxn: freeDiscountMxn };
     };
 
     if (flowMode === 'checkin' && activeReservation) {
@@ -760,7 +842,7 @@ function KioskContent() {
         allServices: activeServices,
         tierProductDiscountPct: Number(kioskTier?.productDiscountPct || 0),
       });
-      const { items: finalItems, freeCutApplied, freeCutDiscountMxn } = applyFreeCutIfEligible(
+      const { items: finalItems, freeCutApplied, freeCutDiscountMxn } = applyKioskBenefitsIfEligible(
         hydrated.items
       );
       const totals = getSmartCartTotals(finalItems);
@@ -817,7 +899,7 @@ function KioskContent() {
       barbero_id: barber?.id || '',
       duracion: Number(s.durationPorProfesional?.[barber?.id || ''] ?? s.duration) || 30,
     }));
-    const { items: finalItems, freeCutApplied, freeCutDiscountMxn } = applyFreeCutIfEligible(rawWalkinItems);
+    const { items: finalItems, freeCutApplied, freeCutDiscountMxn } = applyKioskBenefitsIfEligible(rawWalkinItems);
     const totals = getSmartCartTotals(finalItems);
 
     return {
@@ -945,7 +1027,7 @@ function KioskContent() {
     );
   }, [activeClient, coinsConfig.activo]);
 
-  const kioskMinCoinsRequired = Math.max(1, Number(coinsConfig.minimo_canje_coins || 100));
+  const kioskMinCoinsRequired = Math.max(0, Number(coinsConfig.minimo_canje_coins ?? 0));
   const activeKioskTier = useMemo(
     () => (activeClient ? evaluateClientAlfaTier(activeClient, nivelesConfig) : null),
     [activeClient, nivelesConfig]
@@ -956,13 +1038,14 @@ function KioskContent() {
       !isKioskAppVerified ||
       !useKioskAlfaCoins ||
       coinsConfig.activo === false ||
+      kioskClientCoins <= 0 ||
       kioskClientCoins < kioskMinCoinsRequired ||
       checkoutSummary.pendingBalance <= 0
     ) {
       return { coinsUsed: 0, discountMxn: 0 };
     }
     const coinVal = Number(activeKioskTier?.coinValue || 0.03);
-    const maxPct = Math.min(100, Math.max(1, Number(coinsConfig.tope_descuento_pct || 50)));
+    const maxPct = Math.min(100, Math.max(1, Number(coinsConfig.tope_descuento_pct ?? 100)));
     const eligibleSubtotal = checkoutSummary.items.reduce((acc, it) => {
       if (coinsConfig.aplicable_en === 'servicios' && it.tipo !== 'servicio') return acc;
       if (coinsConfig.aplicable_en === 'productos' && it.tipo !== 'producto') return acc;
@@ -994,17 +1077,27 @@ function KioskContent() {
   ]);
 
   const kioskWalletToApply = useMemo(() => {
+    if (saldoConfig.activo === false) return 0;
     if (!isKioskAppVerified || !useKioskWallet || kioskClientWallet <= 0) return 0;
     const afterCoins = Math.max(
       0,
       Math.round((checkoutSummary.pendingBalance - kioskCoinsRedemption.discountMxn) * 100) / 100
     );
-    return Math.max(0, Math.min(kioskClientWallet, afterCoins));
+    let maxEligible = afterCoins;
+    if (saldoConfig.aplicable_en === 'servicios') {
+      const servicesNet = checkoutSummary.items
+        .filter((it) => it.tipo !== 'producto')
+        .reduce((acc, it) => acc + getSmartCartItemPricing(it).net, 0);
+      maxEligible = Math.min(afterCoins, Math.max(0, Math.round(servicesNet * 100) / 100));
+    }
+    return Math.max(0, Math.min(kioskClientWallet, maxEligible));
   }, [
+    saldoConfig,
     isKioskAppVerified,
     useKioskWallet,
     kioskClientWallet,
     checkoutSummary.pendingBalance,
+    checkoutSummary.items,
     kioskCoinsRedemption.discountMxn,
   ]);
 
@@ -1027,7 +1120,7 @@ function KioskContent() {
           benefitId: 'decimo_corte',
           benefitTitle: '10.° Corte Gratis (La Décima Va por la Casa)',
         }
-      : (checkoutSummary.initialAppliedBenefit || null);
+      : (kioskBirthdayBenefit || checkoutSummary.initialAppliedBenefit || null);
 
     const is100PercentCoveredDigital =
       (checkoutSummary.freeCutApplied ||
@@ -1165,6 +1258,7 @@ function KioskContent() {
     }
 
     setIsProcessingCheckout(true);
+    let createdSaleId: string | null = null;
     try {
       const resId = await ensureReservationCreatedForCheckout(false);
       const amountToCharge = Math.round((kioskRemainingAfterWallet + effectiveTipAmount) * 100) / 100;
@@ -1190,6 +1284,7 @@ function KioskContent() {
         allServices: activeServices,
       });
 
+      createdSaleId = saleId;
       setPendingTerminalSaleId(saleId);
       setStep('waiting_terminal');
 
@@ -1341,8 +1436,9 @@ function KioskContent() {
       terminalUnsubRef.current = unsub;
     } catch (err: any) {
       console.error('Error cobrando en Kiosco:', err);
-      if (pendingTerminalSaleId) {
-        await revertPendingSmartTerminalSale(db, pendingTerminalSaleId);
+      const saleToRevert = createdSaleId || pendingTerminalSaleId;
+      if (saleToRevert) {
+        await revertPendingSmartTerminalSale(db, saleToRevert);
         setPendingTerminalSaleId(null);
       }
       setIsProcessingCheckout(false);
@@ -1374,7 +1470,17 @@ function KioskContent() {
     if (!currentLocal || !activeClient || !checkoutSummary.barber) return;
     setIsProcessingCheckout(true);
     try {
-      const isAlreadyPaid = checkoutSummary.pendingBalance <= 0;
+      // SEGURIDAD ANTI-EXPLOIT: Solo marcar como pagado en Kiosco si realmente el cliente YA pagó
+      // previamente (anticipo/pago total en línea >= subtotal). Si el saldo bajó a $0 por un canje
+      // de 10.° Corte / AlfaCoins / Saldo Pase Alfa no ejecutado aún, NO se marca Pagado aquí:
+      // se difiere a la Estación para que se registre la venta oficial, se quemen los sellos y se pague comisión.
+      const hasUnsettledRedemption = Boolean(
+        checkoutSummary.freeCutApplied || kioskCoinsRedemption.coinsUsed > 0 || kioskWalletToApply > 0
+      );
+      const isAlreadyPaid =
+        !hasUnsettledRedemption &&
+        checkoutSummary.subtotal > 0 &&
+        checkoutSummary.alreadyPaid >= checkoutSummary.subtotal - 0.01;
       const resId = await ensureReservationCreatedForCheckout(isAlreadyPaid);
 
       const lockedItems = checkoutSummary.items.map((it) => ({
@@ -2654,8 +2760,8 @@ function KioskContent() {
                   </div>
                 )}
 
-              {/* Tarjeta de Saldo Pase Alfa en Kiosco (Cuando la App ya fue verificada) */}
-              {isKioskAppVerified && checkoutSummary.pendingBalance > 0 && kioskClientWallet > 0 && (
+              {/* Tarjeta de Saldo Pase Alfa en Kiosco (Cuando la App ya fue verificada y el programa está activo) */}
+              {saldoConfig.activo !== false && isKioskAppVerified && checkoutSummary.pendingBalance > 0 && kioskClientWallet > 0 && (
                 <div className="rounded-xl border border-blue-500/40 bg-blue-600/10 p-3.5 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <Wallet className="h-5 w-5 text-blue-400 shrink-0" />

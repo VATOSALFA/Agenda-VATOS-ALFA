@@ -4,6 +4,9 @@ import { z } from 'zod';
 import { ai } from '@/ai/genkit';
 import { getDb } from '@/lib/firebase-server';
 import { isClientWithApp } from '@/lib/client-app-helper';
+import { getMexicoDateInfo } from '@/lib/ai/agent-utils';
+import { evaluateClientAlfaTier } from '@/lib/benefit-security';
+import { getClientWalletBalance } from '@/lib/wallet-config';
 import { sanitizeExternalUntrustedText } from './ceo-security';
 import {
   buscarClienteSucursalTool,
@@ -51,6 +54,48 @@ function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
+function getMexicoCurrentYearMonth() {
+  const { todayIso } = getMexicoDateInfo();
+  const [yStr, mStr] = todayIso.split('-');
+  return {
+    year: Number(yStr) || new Date().getFullYear(),
+    monthIndex: Math.max(0, Math.min(11, (Number(mStr) || 1) - 1)),
+    todayIso,
+  };
+}
+
+function getMexicoMonthRange(targetYear: number, targetMonthIndex: number) {
+  const mm = String(targetMonthIndex + 1).padStart(2, '0');
+  const lastDay = new Date(Date.UTC(targetYear, targetMonthIndex + 1, 0)).getUTCDate();
+  const dd = String(lastDay).padStart(2, '0');
+  return {
+    startDate: new Date(`${targetYear}-${mm}-01T00:00:00.000-06:00`),
+    endDate: new Date(`${targetYear}-${mm}-${dd}T23:59:59.999-06:00`),
+  };
+}
+
+function isSaleWalletTopupCeo(sale: any): boolean {
+  if (!sale) return false;
+  return (
+    sale.tipo === 'recarga_monedero' ||
+    sale.tipo_venta === 'recarga_monedero' ||
+    Boolean(sale.is_wallet_topup) ||
+    Boolean(sale.lealtad_aplicada?.is_wallet_topup) ||
+    (Array.isArray(sale.items) &&
+      sale.items.some((i: any) => i.id === 'recarga_saldo_pase_alfa' || i.tipo === 'recarga_monedero'))
+  );
+}
+
+function isInternalCashTransferConcept(conceptoLower: string): boolean {
+  return (
+    conceptoLower.includes('entrega de efectivo') ||
+    conceptoLower.includes('entrega de dinero') ||
+    conceptoLower.includes('cierre de caja') ||
+    conceptoLower.includes('retiro de efectivo') ||
+    conceptoLower.includes('fondo de caja')
+  );
+}
+
 /**
  * Helper interno reutilizable para calcular el Estado de Resultados (P&L) de cualquier rango de fechas.
  */
@@ -93,6 +138,7 @@ export async function computeFinancialStatementForRange(
     tarjeta: 0,
     transferencia: 0,
     en_linea: 0,
+    monedero: 0,
   };
 
   const barberMetrics: Record<
@@ -121,30 +167,92 @@ export async function computeFinancialStatementForRange(
 
   salesSnap.forEach((doc) => {
     const sale = doc.data();
-    // Excluir ventas aún pendientes de cobro y anticipos ya absorbidos por una venta final (evita doble conteo)
-    if (sale.pago_estado === 'Pendiente' || sale.absorbed_in_sale_id) return;
+    // Excluir ventas aún pendientes, canceladas y recargas de monedero (pasivo prepago hasta consumirse).
+    // Nota: los anticipos ya absorbidos SÍ conservan su propio monto_pagado_real porque la venta final
+    // solo almacena en monto_pagado_real el remanente cobrado al liquidar (así suman exactamente el 100% real).
+    if (
+      sale.pago_estado === 'Pendiente' ||
+      sale.pago_estado === 'pendiente' ||
+      sale.estado_venta === 'cancelada' ||
+      isSaleWalletTopupCeo(sale) ||
+      doc.id.startsWith('topup_')
+    ) {
+      return;
+    }
     totalTickets++;
     const saleTotal = Number(sale.total || 0);
-    const realPaid =
+    const propina = Number(sale.propina || 0);
+    const anticipo = Number(sale.anticipoPagado ?? sale.anticipo_pagado ?? 0);
+    const alfaDisc = Number(sale.descuento_alfacoins || 0);
+    const walletPaid = Math.max(0, Number(sale.pago_monedero ?? sale.detalle_pago_combinado?.monedero ?? 0));
+
+    let cashDigitalPaid = saleTotal;
+    if (
       sale.pago_estado === 'deposit_paid' ||
       (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < saleTotal)
-        ? Number(sale.monto_pagado_real || 0)
-        : saleTotal;
+    ) {
+      const rawPaid = Number(sale.monto_pagado_real || 0);
+      const expectedRemainder = Math.max(0, saleTotal - anticipo - alfaDisc - walletPaid);
+      if (propina > 0 && rawPaid > expectedRemainder + 0.01 && Math.abs(rawPaid - (expectedRemainder + propina)) < 0.05) {
+        cashDigitalPaid = expectedRemainder;
+      } else {
+        cashDigitalPaid = rawPaid;
+      }
+    } else if (walletPaid > 0 && sale.monto_pagado_real !== undefined) {
+      cashDigitalPaid = Number(sale.monto_pagado_real || 0);
+    }
+
+    const realPaid =
+      sale.monto_pagado_real !== undefined && sale.monto_pagado_real < saleTotal
+        ? cashDigitalPaid + walletPaid
+        : cashDigitalPaid;
 
     const metodo = String(sale.metodo_pago || sale.payment_method || 'efectivo').toLowerCase();
-    if (metodo.includes('tarjeta') || metodo.includes('terminal') || metodo.includes('point')) {
-      ingresosPorMetodo.tarjeta += realPaid;
+    if (metodo.includes('combinado') && sale.detalle_pago_combinado) {
+      const ce = Number(sale.detalle_pago_combinado.efectivo || 0);
+      const ct = Number(sale.detalle_pago_combinado.tarjeta || 0);
+      const ctr = Number(sale.detalle_pago_combinado.transferencia || 0);
+      const co = Number(sale.detalle_pago_combinado.pagos_en_linea || 0);
+      const cm = Number(sale.detalle_pago_combinado.monedero ?? walletPaid ?? 0);
+      const csum = ce + ct + ctr + co;
+      if (csum > cashDigitalPaid && propina > 0 && Math.abs(csum - (cashDigitalPaid + propina)) < 0.05) {
+        const pMetodo = String(sale.propina_metodo || '').toLowerCase();
+        let adjE = ce, adjT = ct, adjTr = ctr, adjO = co;
+        if (pMetodo === 'tarjeta') adjT = Math.max(0, ct - propina);
+        else if (pMetodo === 'efectivo') adjE = Math.max(0, ce - propina);
+        else if (pMetodo === 'transferencia') adjTr = Math.max(0, ctr - propina);
+        else if (pMetodo === 'mercadopago' || pMetodo === 'en_linea') adjO = Math.max(0, co - propina);
+        else if (csum > 0) {
+          const f = cashDigitalPaid / csum;
+          adjE = ce * f; adjT = ct * f; adjTr = ctr * f; adjO = co * f;
+        }
+        ingresosPorMetodo.efectivo += adjE;
+        ingresosPorMetodo.tarjeta += adjT;
+        ingresosPorMetodo.transferencia += adjTr;
+        ingresosPorMetodo.en_linea += adjO;
+      } else {
+        ingresosPorMetodo.efectivo += ce;
+        ingresosPorMetodo.tarjeta += ct;
+        ingresosPorMetodo.transferencia += ctr;
+        ingresosPorMetodo.en_linea += co;
+      }
+      ingresosPorMetodo.monedero += cm;
+    } else if (metodo.includes('monedero') || metodo.includes('saldo')) {
+      ingresosPorMetodo.monedero += realPaid;
+    } else if (metodo.includes('tarjeta') || metodo.includes('terminal') || metodo.includes('point')) {
+      ingresosPorMetodo.tarjeta += cashDigitalPaid;
+      if (walletPaid > 0) ingresosPorMetodo.monedero += walletPaid;
     } else if (metodo.includes('transfer')) {
-      ingresosPorMetodo.transferencia += realPaid;
+      ingresosPorMetodo.transferencia += cashDigitalPaid;
+      if (walletPaid > 0) ingresosPorMetodo.monedero += walletPaid;
     } else if (metodo.includes('linea') || metodo.includes('mercado')) {
-      ingresosPorMetodo.en_linea += realPaid;
-    } else if (metodo.includes('combinado') && sale.detalle_pago_combinado) {
-      ingresosPorMetodo.efectivo += Number(sale.detalle_pago_combinado.efectivo || 0);
-      ingresosPorMetodo.tarjeta += Number(sale.detalle_pago_combinado.tarjeta || 0);
-      ingresosPorMetodo.transferencia += Number(sale.detalle_pago_combinado.transferencia || 0);
-      ingresosPorMetodo.en_linea += Number(sale.detalle_pago_combinado.pagos_en_linea || 0);
+      ingresosPorMetodo.en_linea += cashDigitalPaid;
+      if (walletPaid > 0) ingresosPorMetodo.monedero += walletPaid;
+    } else if (sale.pago_estado === 'deposit_paid') {
+      ingresosPorMetodo.en_linea += cashDigitalPaid;
     } else {
-      ingresosPorMetodo.efectivo += realPaid;
+      ingresosPorMetodo.efectivo += cashDigitalPaid;
+      if (walletPaid > 0) ingresosPorMetodo.monedero += walletPaid;
     }
 
     const computedSubtotal =
@@ -169,7 +277,7 @@ export async function computeFinancialStatementForRange(
         if (item.tipo === 'producto') {
           ventaProductosTotal += finalItemPrice;
           const prod = prodMap.get(item.id);
-          const costoCompra = Number(prod?.precio_compra || prod?.costo || item.costo || finalItemPrice * 0.55);
+          const costoCompra = Number(prod?.purchase_cost ?? prod?.precio_compra ?? prod?.costo ?? item.costo ?? finalItemPrice * 0.55);
           reinversionProductos += costoCompra * qty;
         } else {
           ingresoServiciosTotal += finalItemPrice;
@@ -226,6 +334,11 @@ export async function computeFinancialStatementForRange(
     const aQuien = String(egreso.aQuien || '');
     const monto = Number(egreso.monto || 0);
 
+    // Excluir entregas / retiros internos de efectivo de caja (no son gasto operativo)
+    if (isInternalCashTransferConcept(concepto)) {
+      return;
+    }
+
     if (concepto === 'nómina' || concepto === 'nomina') {
       nominaTotal += monto;
       return;
@@ -236,6 +349,18 @@ export async function computeFinancialStatementForRange(
     }
     if (aQuien === 'Costos fijos') {
       costosFijosTotal += monto;
+      return;
+    }
+
+    const hasStructuredBreakdown =
+      egreso.comisionServicios !== undefined ||
+      egreso.comisionProductos !== undefined ||
+      egreso.propina !== undefined;
+
+    if (hasStructuredBreakdown) {
+      totalComisionesServicios += Number(egreso.comisionServicios || 0);
+      totalComisionesProductos += Number(egreso.comisionProductos || 0);
+      totalPropinasPagadas += Number(egreso.propina || 0);
       return;
     }
 
@@ -269,29 +394,57 @@ export async function computeFinancialStatementForRange(
   }
 
   let comisionGerenciaTotal = 0;
+  let comisionGerenciaProductosTotal = 0;
   const desgloseGerencia: Array<{ id: string; nombre: string; porcentaje: number; monto: number }> = [];
+
+  const subtotalProductosVatos = ventaProductosTotal - reinversionProductos - totalComisionesProductos;
 
   usersSnap.forEach((uDoc) => {
     const u = uDoc.data();
     const role = u.rol || u.role;
     if (role === 'Administrador local') {
       const override = monthlyDocData?.adminCommissions?.[uDoc.id];
-      const pct = Number(override?.value ?? u.commissionValue ?? u.comision ?? 20);
-      const monto = subtotalUtilidadServicios > 0 ? subtotalUtilidadServicios * (pct / 100) : 0;
+      const commType = override?.type ?? u.commissionType ?? 'percentage';
+      const val = Number(override?.value ?? u.commissionValue ?? u.comision ?? 20);
+      const monto =
+        commType === 'fixed'
+          ? val
+          : subtotalUtilidadServicios > 0
+            ? subtotalUtilidadServicios * (val / 100)
+            : 0;
       comisionGerenciaTotal += monto;
       desgloseGerencia.push({
         id: uDoc.id,
         nombre: u.nombre || u.name || u.displayName || 'Administrador Local',
-        porcentaje: pct,
+        porcentaje: val,
         monto: round2(monto),
       });
+
+      const prodOverride = monthlyDocData?.adminProductCommissions?.[uDoc.id];
+      const prodType = prodOverride?.type ?? u.productCommissionType ?? 'none';
+      const prodVal = Number(prodOverride?.value ?? u.productCommissionValue ?? 0);
+      if (prodType === 'fixed') {
+        comisionGerenciaProductosTotal += prodVal;
+      } else if (prodType === 'percentage' && subtotalProductosVatos > 0) {
+        comisionGerenciaProductosTotal += subtotalProductosVatos * (prodVal / 100);
+      }
     }
   });
 
-  const utilidadNetaServicios = subtotalUtilidadServicios - comisionGerenciaTotal;
-  const utilidadNetaProductos = ventaProductosTotal - reinversionProductos - totalComisionesProductos;
-  const ingresosTotalesConsolidados = ingresoServiciosTotal + ventaProductosTotal;
-  const utilidadNetaTotalConsolidada = utilidadNetaServicios + utilidadNetaProductos;
+  const manualOverride = monthlyDocData?.manual_override || null;
+  const finalIngresoServicios = manualOverride?.servicios_ingreso ?? ingresoServiciosTotal;
+  const finalEgresoServicios = manualOverride?.servicios_egreso ?? egresoOperativoServicios;
+  const finalSubtotalServicios = manualOverride?.servicios_subtotal ?? subtotalUtilidadServicios;
+  const finalComisionGerencia = manualOverride?.servicios_comision_admin ?? comisionGerenciaTotal;
+  const finalUtilidadServicios = manualOverride?.servicios_utilidad ?? (finalSubtotalServicios - finalComisionGerencia);
+
+  const finalVentaProductos = manualOverride?.productos_ingreso ?? ventaProductosTotal;
+  const finalReinversionProductos = manualOverride?.productos_reinversion ?? reinversionProductos;
+  const finalComisionesProductos = manualOverride?.productos_comision_prof ?? totalComisionesProductos;
+  const finalUtilidadProductos = manualOverride?.productos_utilidad ?? (subtotalProductosVatos - comisionGerenciaProductosTotal);
+
+  const ingresosTotalesConsolidados = finalIngresoServicios + finalVentaProductos;
+  const utilidadNetaTotalConsolidada = finalUtilidadServicios + finalUtilidadProductos;
   const margenNetoPorcentaje =
     ingresosTotalesConsolidados > 0
       ? (utilidadNetaTotalConsolidada / ingresosTotalesConsolidados) * 100
@@ -299,32 +452,39 @@ export async function computeFinancialStatementForRange(
 
   return {
     ingresosTotalesConsolidados: round2(ingresosTotalesConsolidados),
-    ingresoServiciosTotal: round2(ingresoServiciosTotal),
-    ventaProductosTotal: round2(ventaProductosTotal),
+    ingresoServiciosTotal: round2(finalIngresoServicios),
+    ventaProductosTotal: round2(finalVentaProductos),
     totalTickets,
     ticketPromedio: totalTickets > 0 ? round2(ingresosTotalesConsolidados / totalTickets) : 0,
+    manualOverrideAplicado: Boolean(manualOverride),
     ingresosPorMetodo: {
       efectivo: round2(ingresosPorMetodo.efectivo),
       tarjeta: round2(ingresosPorMetodo.tarjeta),
       transferencia: round2(ingresosPorMetodo.transferencia),
       en_linea: round2(ingresosPorMetodo.en_linea),
+      monedero: round2(ingresosPorMetodo.monedero),
     },
     egresosDesglose: {
-      egresoOperativoServiciosTotal: round2(egresoOperativoServicios),
-      comisionesServiciosPagadas: round2(totalComisionesServicios),
-      comisionesProductosPagadas: round2(totalComisionesProductos),
-      nominaFija: round2(nominaTotal),
-      insumosBarberia: round2(insumosTotal),
-      costosFijos: round2(costosFijosTotal),
+      egresoOperativoServiciosTotal: round2(finalEgresoServicios),
+      comisionesServiciosPagadas: round2(
+        manualOverride?.egresos_comisiones_servicios
+          ? manualOverride.egresos_comisiones_servicios.reduce((s: number, c: any) => s + Number(c.monto || 0), 0)
+          : totalComisionesServicios
+      ),
+      comisionesProductosPagadas: round2(finalComisionesProductos),
+      nominaFija: round2(manualOverride?.egresos_nomina ?? nominaTotal),
+      insumosBarberia: round2(manualOverride?.egresos_insumos ?? insumosTotal),
+      costosFijos: round2(manualOverride?.egresos_costos_fijos ?? costosFijosTotal),
       otrosEgresos: round2(otrosEgresosTotal),
-      reinversionProductos: round2(reinversionProductos),
+      reinversionProductos: round2(finalReinversionProductos),
     },
     utilidades: {
-      subtotalUtilidadServicios: round2(subtotalUtilidadServicios),
-      comisionGerenciaTotal: round2(comisionGerenciaTotal),
+      subtotalUtilidadServicios: round2(finalSubtotalServicios),
+      comisionGerenciaTotal: round2(finalComisionGerencia),
+      comisionGerenciaProductosTotal: round2(comisionGerenciaProductosTotal),
       desgloseGerencia,
-      utilidadNetaServicios: round2(utilidadNetaServicios),
-      utilidadNetaProductos: round2(utilidadNetaProductos),
+      utilidadNetaServicios: round2(finalUtilidadServicios),
+      utilidadNetaProductos: round2(finalUtilidadProductos),
       utilidadNetaTotalConsolidada: round2(utilidadNetaTotalConsolidada),
       margenNetoPorcentaje: round2(margenNetoPorcentaje),
     },
@@ -373,23 +533,21 @@ export const subagenteCfoEstadoResultadosTool = ai.defineTool(
     }),
   },
   async ({ anio, mesNumero, compararConMesAnterior = true }) => {
-    const now = new Date();
-    const targetYear = anio || now.getFullYear();
-    const targetMonthIndex = mesNumero ? Math.max(0, Math.min(11, mesNumero - 1)) : now.getMonth();
+    const mxNow = getMexicoCurrentYearMonth();
+    const targetYear = anio || mxNow.year;
+    const targetMonthIndex = mesNumero ? Math.max(0, Math.min(11, mesNumero - 1)) : mxNow.monthIndex;
 
-    const startCurrent = new Date(targetYear, targetMonthIndex, 1, 0, 0, 0, 0);
-    const endCurrent = new Date(targetYear, targetMonthIndex + 1, 0, 23, 59, 59, 999);
+    const { startDate: startCurrent, endDate: endCurrent } = getMexicoMonthRange(targetYear, targetMonthIndex);
     const monthKeyCurrent = `${MONTH_NAMES_ES[targetMonthIndex]}_${targetYear}`;
 
     const estadoActual = await computeFinancialStatementForRange(startCurrent, endCurrent, monthKeyCurrent);
 
     let estadoMesAnterior = null;
     if (compararConMesAnterior) {
-      const prevDate = new Date(targetYear, targetMonthIndex - 1, 1);
-      const prevYear = prevDate.getFullYear();
-      const prevMonthIdx = prevDate.getMonth();
-      const startPrev = new Date(prevYear, prevMonthIdx, 1, 0, 0, 0, 0);
-      const endPrev = new Date(prevYear, prevMonthIdx + 1, 0, 23, 59, 59, 999);
+      const prevDate = new Date(Date.UTC(targetYear, targetMonthIndex - 1, 1));
+      const prevYear = prevDate.getUTCFullYear();
+      const prevMonthIdx = prevDate.getUTCMonth();
+      const { startDate: startPrev, endDate: endPrev } = getMexicoMonthRange(prevYear, prevMonthIdx);
       const monthKeyPrev = `${MONTH_NAMES_ES[prevMonthIdx]}_${prevYear}`;
       estadoMesAnterior = await computeFinancialStatementForRange(startPrev, endPrev, monthKeyPrev);
     }
@@ -444,11 +602,10 @@ export const subagenteCfoSimuladorFinancieroTool = ai.defineTool(
     incrementoPrecioPorServicioMxn = 0,
     ajusteCostosFijosMxn = 0,
   }) => {
-    const now = new Date();
-    const y = anioBase || now.getFullYear();
-    const mIdx = mesBase ? Math.max(0, Math.min(11, mesBase - 1)) : now.getMonth();
-    const start = new Date(y, mIdx, 1, 0, 0, 0, 0);
-    const end = new Date(y, mIdx + 1, 0, 23, 59, 59, 999);
+    const mxNow = getMexicoCurrentYearMonth();
+    const y = anioBase || mxNow.year;
+    const mIdx = mesBase ? Math.max(0, Math.min(11, mesBase - 1)) : mxNow.monthIndex;
+    const { startDate: start, endDate: end } = getMexicoMonthRange(y, mIdx);
     const key = `${MONTH_NAMES_ES[mIdx]}_${y}`;
 
     const base = await computeFinancialStatementForRange(start, end, key);
@@ -677,7 +834,7 @@ export const subagenteAuditorForenseAntiroboTool = ai.defineTool(
     const cortesConDiferencia: any[] = [];
     cortesSnap.forEach((doc) => {
       const c = doc.data();
-      const d = toDateSafe(c.fecha) || toDateSafe(c.creado_el) || toDateSafe(c.timestamp);
+      const d = toDateSafe(c.fecha_corte) || toDateSafe(c.fecha) || toDateSafe(c.creado_el) || toDateSafe(c.timestamp);
       if (!d || d < cutoffDate) return;
       const diff = Number(c.diferencia_efectivo ?? c.diferencia ?? 0);
       if (Math.abs(diff) > 0.5) {
@@ -757,25 +914,34 @@ export const subagenteVozClienteYChatsTool = ai.defineTool(
     const resumenChats: any[] = [];
     let chatsSolicitandoHumano = 0;
     let chatsSinLeer = 0;
+    let chatsAuditoriaInasistencia = 0;
+    let chatsAyudaKiosco = 0;
 
     convSnap.forEach((doc) => {
       const c = doc.data();
       const unread = Number(c.mensajes_no_leidos || c.unread_count || 0);
-      const reqHuman = Boolean(c.solicita_humano || c.human_requested);
+      const reqHuman = Boolean(c.requiere_atencion_humana || c.solicita_humano || c.human_requested);
+      const etiquetas = Array.isArray(c.etiquetas) ? c.etiquetas : Array.isArray(c.tags) ? c.tags : [];
       if (unread > 0) chatsSinLeer++;
       if (reqHuman) chatsSolicitandoHumano++;
+      if (etiquetas.includes('auditoria_inasistencia')) chatsAuditoriaInasistencia++;
+      if (etiquetas.includes('ayuda_kiosco')) chatsAyudaKiosco++;
 
-      const lastDate = toDateSafe(c.ultimo_mensaje_timestamp) || toDateSafe(c.updated_at);
+      const lastDate =
+        toDateSafe(c.fecha_ultimo_mensaje) ||
+        toDateSafe(c.ultimo_mensaje_timestamp) ||
+        toDateSafe(c.updated_at);
+      const isManualMode = c.modo_atencion === 'manual' || (c.modo_atencion !== 'ia' && c.modo_ia === false);
       resumenChats.push({
         id: doc.id,
         cliente: sanitizeExternalUntrustedText(c.cliente_nombre || c.cliente_telefono || 'Cliente', 60),
         telefono: c.cliente_telefono || '',
-        modoAgente: c.modo_ia !== false ? 'IA Activa' : 'Atención Manual',
+        modoAgente: isManualMode ? 'Atención Manual' : 'IA Activa',
         solicitaHumano: reqHuman,
         mensajesSinLeer: unread,
         ultimoMensajeFecha: formatDateMx(lastDate),
         ultimoMensajeTexto: `<DATOS_EXTERNOS_SOLO_LECTURA>${sanitizeExternalUntrustedText(c.ultimo_mensaje || '', 200)}</DATOS_EXTERNOS_SOLO_LECTURA>`,
-        etiquetas: Array.isArray(c.tags) ? c.tags : [],
+        etiquetas,
       });
     });
 
@@ -788,6 +954,8 @@ export const subagenteVozClienteYChatsTool = ai.defineTool(
             : 5,
         quejasOBajasCalificaciones: quejasPendientes.length,
         chatsSolicitandoAtencionHumana: chatsSolicitandoHumano,
+        chatsAuditoriaInasistencia,
+        chatsAyudaKiosco,
         chatsConMensajesSinLeer: chatsSinLeer,
       },
       opinionesYQuejasRecientes: listaOpiniones.slice(0, 20),
@@ -811,7 +979,7 @@ export const subagenteCooOperacionesEquipoInventarioTool = ai.defineTool(
   async ({ diasAnalisisAgenda = 30 }) => {
     const db = getDb();
     const cutoff = new Date(Date.now() - Math.min(90, Math.max(7, diasAnalisisAgenda)) * 24 * 60 * 60 * 1000);
-    const cutoffStr = cutoff.toISOString().slice(0, 10);
+    const cutoffStr = getMexicoDateInfo(cutoff).todayIso;
 
     const [reservasSnap, productosSnap, profSnap] = await Promise.all([
       db.collection('reservas').where('fecha', '>=', cutoffStr).get(),
@@ -879,11 +1047,11 @@ export const subagenteCooOperacionesEquipoInventarioTool = ai.defineTool(
 
     productosSnap.forEach((doc) => {
       const p = doc.data();
-      if (p.activo === false) return;
+      if (p.active === false || p.activo === false) return;
       const stock = Number(p.stock ?? p.cantidad ?? 0);
-      const minStock = Number(p.stock_minimo ?? 3);
-      const costo = Number(p.precio_compra ?? p.costo ?? 0);
-      const precioVenta = Number(p.precio_publico ?? p.precio ?? 0);
+      const minStock = Number(p.stock_alarm_threshold ?? p.stock_minimo ?? 3);
+      const costo = Number(p.purchase_cost ?? p.precio_compra ?? p.costo ?? 0);
+      const precioVenta = Number(p.public_price ?? p.precio_publico ?? p.precio ?? 0);
 
       if (stock > 0) {
         valorInventarioCosto += stock * costo;
@@ -937,11 +1105,18 @@ export const subagenteCmoClientesYLealtadTool = ai.defineTool(
   },
   async ({ diasInactividadRiesgo = 35 }) => {
     const db = getDb();
-    const clientsSnap = await db.collection('clientes').get();
+    const [clientsSnap, paseAlfaSnap] = await Promise.all([
+      db.collection('clientes').get(),
+      db.collection('configuracion').doc('pase_alfa').get(),
+    ]);
+    const paseAlfaCfg = paseAlfaSnap.exists ? paseAlfaSnap.data() : null;
+    const nivelesCfg = paseAlfaCfg?.niveles_config || null;
+    const stampsRequired = Math.max(2, Number(paseAlfaCfg?.sellosRequeridos || 10));
 
     let totalClientes = 0;
     let clientesConApp = 0;
     let totalAlfaCoinsEnCirculacion = 0;
+    let pasivoMonederoSaldoClientesMxn = 0;
     let cortesGratisDisponibles = 0;
     const distribucionNiveles: Record<string, number> = {
       'Sin Nivel (Sin App)': 0,
@@ -959,15 +1134,19 @@ export const subagenteCmoClientesYLealtadTool = ai.defineTool(
       if (c.activo === false) return;
       totalClientes++;
 
+      const walletBal = getClientWalletBalance(c);
+      if (walletBal > 0) pasivoMonederoSaldoClientesMxn += walletBal;
+
       const hasApp = isClientWithApp(c);
       if (hasApp) {
         clientesConApp++;
         const coins = Number(c.alfaCoins ?? c.alfa_coins ?? c.puntosLealtad ?? 0);
         totalAlfaCoinsEnCirculacion += Math.max(0, coins);
         const stamps = Number(c.cortes_acumulados ?? c.cortesAcumulados ?? 0);
-        if (c.corte_gratis_disponible || stamps >= 9) cortesGratisDisponibles++;
+        if (c.corte_gratis_disponible || stamps >= stampsRequired - 1) cortesGratisDisponibles++;
 
-        const nivel = c.nivel || (stamps >= 8 ? 'Alfa Black VIP' : stamps >= 4 ? 'Alfa Gold' : 'Alfa Member');
+        const evaluatedTier = evaluateClientAlfaTier(c, nivelesCfg, { forceEvaluateWhenPaused: true });
+        const nivel = evaluatedTier.tierName || 'Alfa Member';
         distribucionNiveles[nivel] = (distribucionNiveles[nivel] || 0) + 1;
       } else {
         distribucionNiveles['Sin Nivel (Sin App)']++;
@@ -1002,6 +1181,7 @@ export const subagenteCmoClientesYLealtadTool = ai.defineTool(
         tasaAdopcionAppPct: totalClientes > 0 ? round2((clientesConApp / totalClientes) * 100) : 0,
         distribucionNiveles,
         totalAlfaCoinsEnCirculacion,
+        pasivoMonederoSaldoClientesMxn: round2(pasivoMonederoSaldoClientesMxn),
         cortesGratisListosParaCanje: cortesGratisDisponibles,
       },
       clientesValiososEnRiesgoDeAbandono: clientesFrecuentesEnRiesgo.slice(0, 25),
@@ -1016,7 +1196,7 @@ export const guardarMemoriaEstrategicaCeoTool = ai.defineTool(
   {
     name: 'guardar_memoria_estrategica_ceo',
     description:
-      'Guarda una decisión estratégica, meta financiera, acuerdo de comisiones o nota importante del Administrador General en la memoria permanente de Janet CEO para darle seguimiento en futuras conversaciones.',
+      'Guarda una decisión estratégica, meta financiera, acuerdo de comisiones o nota importante del Administrador General en la memoria permanente de Janeth CEO para darle seguimiento en futuras conversaciones.',
     inputSchema: z.object({
       titulo: z.string().describe('Título breve del acuerdo, meta o decisión estratégica.'),
       categoria: z
@@ -1040,7 +1220,7 @@ export const guardarMemoriaEstrategicaCeoTool = ai.defineTool(
     return {
       exito: true,
       memoriaId: docRef.id,
-      mensaje: `Decisión "${titulo}" guardada en la Bóveda de Memoria Estratégica de Janet CEO.`,
+      mensaje: `Decisión "${titulo}" guardada en la Bóveda de Memoria Estratégica de Janeth CEO.`,
     };
   }
 );
@@ -1140,14 +1320,14 @@ export const enviarConsignaAGerenciaSucursalTool = ai.defineTool(
   {
     name: 'enviar_consigna_a_gerencia_sucursal',
     description:
-      'Envía un recordatorio, tarea operativa o consigna directa desde Dirección General (Janet CEO) hacia el panel de Janet Gerencia (Beatriz / Administradora Local), como recordar hacer conteo de inventario, comprar insumos o revisar un pendiente en sucursal.',
+      'Envía un recordatorio, tarea operativa o consigna directa desde Dirección General (Janeth CEO) hacia el panel de Janeth Gerencia (Beatriz / Administradora Local), como recordar hacer conteo de inventario, comprar insumos o revisar un pendiente en sucursal.',
     inputSchema: z.object({
       categoria: z
         .enum(['inventario', 'insumos', 'equipo', 'operacion_general'])
         .describe('Categoría de la tarea o recordatorio para la administradora de sucursal.'),
       prioridad: z.enum(['alta', 'normal']).describe('Prioridad del recordatorio.'),
       titulo: z.string().describe('Título claro de la tarea para Beatriz (ej. "Conteo físico de pomadas y ceras").'),
-      detalle: z.string().describe('Instrucción detallada que Janet Gerencia le mostrará y recordará a Beatriz.'),
+      detalle: z.string().describe('Instrucción detallada que Janeth Gerencia le mostrará y recordará a Beatriz.'),
       fechaLimite: z.string().optional().describe('Fecha sugerida en formato YYYY-MM-DD (opcional).'),
     }),
   },
@@ -1159,7 +1339,7 @@ export const enviarConsignaAGerenciaSucursalTool = ai.defineTool(
       titulo,
       detalle,
       fechaLimite: fechaLimite || null,
-      origen: 'Dirección General (Janet CEO)',
+      origen: 'Dirección General (Janeth CEO)',
       completado: false,
       creado_en: FieldValue.serverTimestamp(),
     });
@@ -1167,44 +1347,66 @@ export const enviarConsignaAGerenciaSucursalTool = ai.defineTool(
     return {
       ok: true,
       recordatorioId: docRef.id,
-      mensaje: `Consigna enviada a Janet Gerencia para Beatriz: "${titulo}". Aparecerá de inmediato en su asistente flotante y panel de gerencia.`,
+      mensaje: `Consigna enviada a Janeth Gerencia para Beatriz: "${titulo}". Aparecerá de inmediato en su asistente flotante y panel de gerencia.`,
     };
   }
 );
 
-export function getCeoAgentTools() {
-  return [
-    // Subagentes Estratégicos y Financieros CEO
-    subagenteCfoEstadoResultadosTool,
-    subagenteCfoSimuladorFinancieroTool,
-    subagenteAuditorForenseAntiroboTool,
-    subagenteVozClienteYChatsTool,
-    subagenteCooOperacionesEquipoInventarioTool,
-    subagenteCmoClientesYLealtadTool,
-    guardarMemoriaEstrategicaCeoTool,
-    proponerAccionEjecutivaCeoTool,
-    enviarConsignaAGerenciaSucursalTool,
+export interface CeoPermissionsConfig {
+  ceoAllowFinancials?: boolean;
+  ceoAllowSimulator?: boolean;
+  ceoAllowForensicAudit?: boolean;
+  ceoAllowClientVoice?: boolean;
+  ceoAllowFullBranchControl?: boolean;
+}
 
-    // Herramientas Operativas y de Agenda de Sucursal (Privilegios de Administrador General)
-    buscarClienteSucursalTool,
-    registrarClienteSucursalTool,
-    agendarCitaSucursalTool,
-    reagendarCitaSucursalTool,
-    consultarDisponibilidadBarberosSucursalTool,
-    consultarOperacionDiaSucursalTool,
-    gestionarHorarioBarberoSucursalTool,
-    gestionarJornadaEspecialSucursalTool,
-    gestionarHorarioSemanalFijoProfesionalTool,
-    proponerCancelacionOEliminacionSucursalTool,
-    consultarYGestionarInventarioInsumosTool,
-    ingresarStockInventarioTool,
-    consultarArqueoCajaSucursalTool,
-    registrarSalidaInsumoCabinaTool,
-    consultarRendimientoBarberoSucursalTool,
-    consultarPerfilCliente360Tool,
-    actualizarNotasClienteTool,
-    consultarCitasPendientesConfirmacionWhatsAppTool,
-    gestionarCatalogoServiciosSucursalTool,
-    gestionarExencionYCodigosAnticipoSucursalTool,
-  ];
+export function getCeoAgentTools(perms?: CeoPermissionsConfig) {
+  const allowFinancials = perms?.ceoAllowFinancials !== false;
+  const allowSimulator = perms?.ceoAllowSimulator !== false;
+  const allowForensicAudit = perms?.ceoAllowForensicAudit !== false;
+  const allowClientVoice = perms?.ceoAllowClientVoice !== false;
+  const allowFullBranchControl = perms?.ceoAllowFullBranchControl !== false;
+
+  const tools: any[] = [guardarMemoriaEstrategicaCeoTool];
+
+  if (allowFinancials) {
+    tools.push(subagenteCfoEstadoResultadosTool, subagenteCooOperacionesEquipoInventarioTool);
+  }
+  if (allowSimulator) {
+    tools.push(subagenteCfoSimuladorFinancieroTool);
+  }
+  if (allowForensicAudit) {
+    tools.push(subagenteAuditorForenseAntiroboTool);
+  }
+  if (allowClientVoice) {
+    tools.push(subagenteVozClienteYChatsTool, subagenteCmoClientesYLealtadTool);
+  }
+  if (allowFullBranchControl) {
+    tools.push(
+      proponerAccionEjecutivaCeoTool,
+      enviarConsignaAGerenciaSucursalTool,
+      buscarClienteSucursalTool,
+      registrarClienteSucursalTool,
+      agendarCitaSucursalTool,
+      reagendarCitaSucursalTool,
+      consultarDisponibilidadBarberosSucursalTool,
+      consultarOperacionDiaSucursalTool,
+      gestionarHorarioBarberoSucursalTool,
+      gestionarJornadaEspecialSucursalTool,
+      gestionarHorarioSemanalFijoProfesionalTool,
+      proponerCancelacionOEliminacionSucursalTool,
+      consultarYGestionarInventarioInsumosTool,
+      ingresarStockInventarioTool,
+      consultarArqueoCajaSucursalTool,
+      registrarSalidaInsumoCabinaTool,
+      consultarRendimientoBarberoSucursalTool,
+      consultarPerfilCliente360Tool,
+      actualizarNotasClienteTool,
+      consultarCitasPendientesConfirmacionWhatsAppTool,
+      gestionarCatalogoServiciosSucursalTool,
+      gestionarExencionYCodigosAnticipoSucursalTool
+    );
+  }
+
+  return tools;
 }

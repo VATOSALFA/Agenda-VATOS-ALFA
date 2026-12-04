@@ -44,18 +44,25 @@ export async function getCeoExecutiveDashboardSnapshot(idToken: string) {
   const adminUser = await verifyGeneralAdminAccess(idToken);
   const db = getDb();
 
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonthIdx = now.getMonth();
+  const { todayIso } = getMexicoDateInfo();
+  const [yStr, mStr] = todayIso.split('-');
+  const currentYear = Number(yStr) || new Date().getFullYear();
+  const currentMonthIdx = Math.max(0, Math.min(11, (Number(mStr) || 1) - 1));
 
-  const startCurrentMonth = new Date(currentYear, currentMonthIdx, 1, 0, 0, 0, 0);
-  const endCurrentMonth = new Date(currentYear, currentMonthIdx + 1, 0, 23, 59, 59, 999);
+  const mmCurr = String(currentMonthIdx + 1).padStart(2, '0');
+  const lastDayCurr = String(new Date(Date.UTC(currentYear, currentMonthIdx + 1, 0)).getUTCDate()).padStart(2, '0');
+  const startCurrentMonth = new Date(`${currentYear}-${mmCurr}-01T00:00:00.000-06:00`);
+  const endCurrentMonth = new Date(`${currentYear}-${mmCurr}-${lastDayCurr}T23:59:59.999-06:00`);
   const currentMonthKey = `${MONTH_NAMES_ES[currentMonthIdx]}_${currentYear}`;
 
-  const prevDate = new Date(currentYear, currentMonthIdx - 1, 1);
-  const startPrevMonth = new Date(prevDate.getFullYear(), prevDate.getMonth(), 1, 0, 0, 0, 0);
-  const endPrevMonth = new Date(prevDate.getFullYear(), prevDate.getMonth() + 1, 0, 23, 59, 59, 999);
-  const prevMonthKey = `${MONTH_NAMES_ES[prevDate.getMonth()]}_${prevDate.getFullYear()}`;
+  const prevDate = new Date(Date.UTC(currentYear, currentMonthIdx - 1, 1));
+  const prevYear = prevDate.getUTCFullYear();
+  const prevMonthIdx = prevDate.getUTCMonth();
+  const mmPrev = String(prevMonthIdx + 1).padStart(2, '0');
+  const lastDayPrev = String(new Date(Date.UTC(prevYear, prevMonthIdx + 1, 0)).getUTCDate()).padStart(2, '0');
+  const startPrevMonth = new Date(`${prevYear}-${mmPrev}-01T00:00:00.000-06:00`);
+  const endPrevMonth = new Date(`${prevYear}-${mmPrev}-${lastDayPrev}T23:59:59.999-06:00`);
+  const prevMonthKey = `${MONTH_NAMES_ES[prevMonthIdx]}_${prevYear}`;
 
   const cutoff15Days = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
 
@@ -99,13 +106,22 @@ export async function getCeoExecutiveDashboardSnapshot(idToken: string) {
   let chatsEsperandoHumano = 0;
   convSnap.forEach((d) => {
     const c = d.data();
-    if (c.solicita_humano || c.human_requested) chatsEsperandoHumano++;
+    const etiquetas = Array.isArray(c.etiquetas) ? c.etiquetas : Array.isArray(c.tags) ? c.tags : [];
+    if (
+      c.requiere_atencion_humana ||
+      c.solicita_humano ||
+      c.human_requested ||
+      etiquetas.includes('auditoria_inasistencia') ||
+      etiquetas.includes('ayuda_kiosco')
+    ) {
+      chatsEsperandoHumano++;
+    }
   });
 
   let productosStockBajo = 0;
   productosSnap.forEach((d) => {
     const p = d.data();
-    if (p.activo !== false && Number(p.stock ?? 0) <= Number(p.stock_minimo ?? 3)) {
+    if (p.active !== false && p.activo !== false && Number(p.stock ?? 0) <= Number(p.stock_alarm_threshold ?? p.stock_minimo ?? 3)) {
       productosStockBajo++;
     }
   });
@@ -200,7 +216,7 @@ export async function processCeoAgentMessage({
       operatorName: adminUser.name || 'Alejandro Pacheco',
       operatorRole: 'Administrador general',
       operatorId: adminUser.uid,
-      assistantName: 'Janet CEO',
+      assistantName: 'Janeth CEO',
     },
     async () => {
       const db = getDb();
@@ -225,7 +241,7 @@ export async function processCeoAgentMessage({
           config: { thinkingLevel: 'MINIMAL' },
           prompt: [
             {
-              text: 'Escucha atentamente esta nota de voz enviada por el Administrador General (Dueño) de la barbería VATOS ALFA a su asistente ejecutiva Janet CEO. Transcribe exactamente en español lo que dice (incluyendo términos como Estado de Resultados, utilidad, comisiones, auditoría, código 1234, nombres como Beatriz/Bety, Lalo, Alfredo, Ivon, Lupita, Erika, inventario, insumos o sucursales). Si el audio está en silencio, contiene solo estática, no hay voz audible, o el micrófono estaba apagado, responde EXACTAMENTE la palabra: SILENCIO. Devuelve ÚNICAMENTE el texto transcrito en español o la palabra SILENCIO sin comillas ni comentarios adicionales.',
+              text: 'Escucha atentamente esta nota de voz enviada por el Administrador General (Dueño) de la barbería VATOS ALFA a su asistente ejecutiva Janeth CEO. Transcribe exactamente en español lo que dice (incluyendo términos como Estado de Resultados, utilidad, comisiones, auditoría, código 1234, nombres como Beatriz/Bety, Lalo, Alfredo, Ivon, Lupita, Erika, inventario, insumos o sucursales). Si el audio está en silencio, contiene solo estática, no hay voz audible, o el micrófono estaba apagado, responde EXACTAMENTE la palabra: SILENCIO. Devuelve ÚNICAMENTE el texto transcrito en español o la palabra SILENCIO sin comillas ni comentarios adicionales.',
             },
             {
               media: {
@@ -326,7 +342,7 @@ export async function processCeoAgentMessage({
   let activeSessionId = sessionId;
   if (!activeSessionId) {
     const newSessionRef = await db.collection('ceo_sesiones').add({
-      titulo: effectiveMessage.slice(0, 65) || 'Sesión Ejecutiva con Janet CEO',
+      titulo: effectiveMessage.slice(0, 65) || 'Sesión Ejecutiva con Janeth CEO',
       creado_por: adminUser.uid,
       creado_en: FieldValue.serverTimestamp(),
       actualizado_en: FieldValue.serverTimestamp(),
@@ -361,7 +377,10 @@ export async function processCeoAgentMessage({
 
   // Consultar configuración de Janeth CEO en settings/sofia
   let ceoActive = true;
+  let ceoName = 'JANETH CEO';
+  let ceoRole = 'Directora General Adjunta (CEO), Directora de Finanzas (CFO), Auditora Forense y Estratega Corporativa';
   let ceoCustomInstructions = '';
+  let ceoPermissions: any = {};
   try {
     const sofiaSnap = await db.collection('settings').doc('sofia').get();
     if (sofiaSnap.exists) {
@@ -369,9 +388,22 @@ export async function processCeoAgentMessage({
       if (sofiaData?.ceoActive === false) {
         ceoActive = false;
       }
+      if (typeof sofiaData?.ceoName === 'string' && sofiaData.ceoName.trim()) {
+        ceoName = sofiaData.ceoName.trim();
+      }
+      if (typeof sofiaData?.ceoRole === 'string' && sofiaData.ceoRole.trim()) {
+        ceoRole = sofiaData.ceoRole.trim();
+      }
       if (typeof sofiaData?.ceoCustomInstructions === 'string') {
         ceoCustomInstructions = sofiaData.ceoCustomInstructions.trim();
       }
+      ceoPermissions = {
+        ceoAllowFinancials: sofiaData?.ceoAllowFinancials,
+        ceoAllowSimulator: sofiaData?.ceoAllowSimulator,
+        ceoAllowForensicAudit: sofiaData?.ceoAllowForensicAudit,
+        ceoAllowClientVoice: sofiaData?.ceoAllowClientVoice,
+        ceoAllowFullBranchControl: sofiaData?.ceoAllowFullBranchControl,
+      };
     }
   } catch (e) {
     // Continuar con valores por defecto
@@ -403,7 +435,7 @@ export async function processCeoAgentMessage({
     .map((m) => `• [${m.categoria}] ${m.titulo}: ${m.detalle}`)
     .join('\n');
 
-  const systemPrompt = `Eres **JANET CEO**, la Directora General Adjunta (CEO), Directora de Finanzas (CFO), Auditora Forense y Estratega Corporativa de **VATOS ALFA Barber Shop**.
+  const systemPrompt = `Eres **${ceoName}**, la ${ceoRole} de **VATOS ALFA Barber Shop**.
 Estás hablando única y exclusivamente con el dueño y Administrador General de VATOS ALFA: **${adminUser.name}** (${adminUser.email}).
 Fecha y hora actual en Querétaro, México: **${friendlyToday} (${todayIso}), ${localTime}**.
 
@@ -471,7 +503,7 @@ B) DIRECCIÓN GENERAL, FINANZAS Y AUDITORÍA FORENSE:
     .slice(0, -1)
     .map((d) => {
       const data = d.data();
-      return `${data.rol === 'user' ? 'ADMINISTRADOR GENERAL' : 'JANET CEO'}: ${data.contenido}`;
+      return `${data.rol === 'user' ? 'ADMINISTRADOR GENERAL' : 'JANETH CEO'}: ${data.contenido}`;
     })
     .join('\n\n');
 
@@ -497,7 +529,7 @@ B) DIRECCIÓN GENERAL, FINANZAS Y AUDITORÍA FORENSE:
       `### SOLICITUD ACTUAL DEL ADMINISTRADOR GENERAL:\n${effectiveMessage}`,
   });
 
-  const tools = getCeoAgentTools();
+  const tools = getCeoAgentTools(ceoPermissions);
   // El modelo estándar y de máxima velocidad/disponibilidad para Janet CEO es Gemini 3.5 Flash-Lite
   const preferredModel = 'googleai/gemini-3.5-flash-lite';
 
@@ -624,9 +656,16 @@ export async function executeApprovedCeoAction({
     if (isNaN(nuevoPct) || nuevoPct < 0 || nuevoPct > 80) {
       return { success: false, message: 'Porcentaje de utilidad inválido.' };
     }
-    const beatrizUid = params.usuarioId || 'hNeyJQv56jfJgXnGbzqeDo9L4u73';
-    const now = new Date();
-    const monthKey = `${MONTH_NAMES_ES[now.getMonth()]}_${now.getFullYear()}`;
+    let beatrizUid = params.usuarioId;
+    if (!beatrizUid) {
+      const adminLocalSnap = await db.collection('usuarios').where('role', '==', 'Administrador local').limit(1).get();
+      beatrizUid = !adminLocalSnap.empty ? adminLocalSnap.docs[0].id : 'hNeyJQv56jfJgXnGbzqeDo9L4u73';
+    }
+    const { todayIso } = getMexicoDateInfo();
+    const [mxYStr, mxMStr] = todayIso.split('-');
+    const mxYear = Number(mxYStr) || new Date().getFullYear();
+    const mxMonthIdx = Math.max(0, Math.min(11, (Number(mxMStr) || 1) - 1));
+    const monthKey = `${MONTH_NAMES_ES[mxMonthIdx]}_${mxYear}`;
 
     await Promise.all([
       db.collection('usuarios').doc(beatrizUid).set({ commissionValue: nuevoPct, comision: nuevoPct }, { merge: true }),
@@ -659,7 +698,7 @@ export async function executeApprovedCeoAction({
       valor: Number(params.valorDescuento || 15),
       codigo: params.codigo || `ALFA${Math.floor(10 + Math.random() * 90)}`,
       activo: true,
-      creado_por: 'Janet CEO (Autorizado por Dirección General)',
+      creado_por: 'Janeth CEO (Autorizado por Dirección General)',
       creado_en: FieldValue.serverTimestamp(),
     });
     resultadoDetalle = `Promoción creada y activada con ID: ${newPromoRef.id}.`;

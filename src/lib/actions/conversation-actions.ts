@@ -2,7 +2,11 @@
 
 import { getDb } from '@/lib/firebase-server';
 import { getClientDetailsForChatInternal } from '@/lib/ai/client-chat-details';
+import { hasPendingDeposit } from '@/lib/ai/agent-utils';
+import { cancelReservationWithWalletPolicyServer } from '@/lib/services/reservation-cancellation-server';
+import { resolveActiveBranchLocation } from '@/lib/branch-location-helper';
 import { checkRateLimit, getRequestIp, verifyStaffAccess } from '@/lib/server-auth';
+import { dispatchClientPushNotification } from '@/lib/services/push-notifications';
 
 export async function sendStaffMessage({
   conversationId,
@@ -77,6 +81,26 @@ export async function sendStaffMessage({
 
     await convRef.set(updatePayload, { merge: true });
 
+    const previewText = messageText.trim()
+      ? messageText.trim().slice(0, 180)
+      : audioUrl
+        ? 'Te enviamos una nota de voz.'
+        : imageUrl
+          ? 'Te enviamos una imagen.'
+          : 'Tienes un nuevo mensaje de recepción.';
+
+    await dispatchClientPushNotification({
+      db,
+      clientId: convData?.cliente_id || null,
+      phone: convData?.cliente_telefono || (/^\d{10}$/.test(conversationId) ? conversationId : null),
+      title: `${staffName || 'Recepción VATOS ALFA'} te escribió`,
+      body: previewText,
+      type: 'message',
+      action: 'open_chat',
+      url: 'vatosalfa://chat',
+      dedupeKey: `chat_msg_${msgRef.id}`,
+    });
+
     return { success: true };
   } catch (error: any) {
     console.error('Error sending staff message:', error);
@@ -109,7 +133,7 @@ export async function toggleConversationMode({
 
     const notificationText =
       mode === 'humano_al_mando'
-        ? '👤 La recepción tomó el control de la conversación (Janet en espera).'
+        ? '👤 La recepción tomó el control de la conversación (Janeth en espera).'
         : isReturningToBot
         ? `¡Hola de nuevo${firstName ? `, ${firstName}` : ''}! 💈 Mis compañeros de recepción me devolvieron el mando de la conversación para seguir atendiéndote sin esperas. ✨\n\nCuéntame, ¿continuamos por aquí para ayudarte con lo que necesitas o prefieres que vuelva a notificar para que te atienda nuevamente una persona?`
         : '⚠️ Marcado como: Requiere atención de recepción.';
@@ -156,7 +180,7 @@ export async function toggleConversationMode({
       ...(isReturningToBot
         ? {
             metadata: {
-              botName: 'Janet',
+              botName: 'Janeth',
               is_manual_reactivation: true,
             },
           }
@@ -411,6 +435,32 @@ export async function handleClientAppointmentAction({
     const resData = resDoc.exists ? resDoc.data() : null;
 
     if (action === 'confirm') {
+      if (resData && hasPendingDeposit(resData)) {
+        const replyMsgRef = convRef.collection('mensajes').doc();
+        const paymentLink = resData.mercado_pago_link || resData.link_pago_anticipo || resData.link_pago || '';
+        const pendingMsg = paymentLink
+          ? `¡Hola${clientName ? ` ${clientName}` : ''}! Tu cita aún tiene un anticipo pendiente de pago. Para poder confirmar tu asistencia, por favor liquídalo en este enlace seguro:\n${paymentLink}`
+          : `¡Hola${clientName ? ` ${clientName}` : ''}! Tu cita aún tiene un anticipo pendiente de pago o validación. Confirmar asistencia no liquida el anticipo; nuestro equipo puede apoyarte para validar tu comprobante.`;
+        await replyMsgRef.set({
+          id: replyMsgRef.id,
+          conversation_id: conversationId,
+          de: 'bot',
+          texto: pendingMsg,
+          timestamp: now,
+          tipo: 'texto',
+          estado: 'enviado',
+        });
+        await convRef.update({
+          ultimo_mensaje: pendingMsg,
+          fecha_ultimo_mensaje: now,
+          updated_at: now,
+        });
+        return {
+          success: false,
+          error: 'La cita requiere cubrir o validar el anticipo antes de confirmarse.',
+        };
+      }
+
       // 1. Update reservation status to Confirmado (yellow tag in agenda)
       await resRef.update({
         estado: 'Confirmado',
@@ -456,7 +506,8 @@ export async function handleClientAppointmentAction({
             resData?.items && resData.items.length > 0
               ? resData.items.map((i: any) => i.nombre || i.servicio).join(', ')
               : resData?.servicio || 'Servicio de Barbería';
-          const locationStr = 'Av. Cerro Sombrerete 1001, Col. Cipreses (Suc. Sombrerete)';
+          const branchLoc = await resolveActiveBranchLocation(db, resData?.local_id);
+          const locationStr = `${branchLoc.address} (${branchLoc.name})`;
 
           replyText = tpl
             .replace(/{nombre}/g, clientName || resData?.cliente_nombre || resData?.customer?.nombre || 'Cliente')
@@ -525,12 +576,12 @@ export async function handleClientAppointmentAction({
         message: 'Reagendamiento iniciado.',
       };
     } else if (action === 'cancel') {
-      // 1. Update reservation status to Cancelado
-      await resRef.update({
-        estado: 'Cancelado',
-        cancelada_por_cliente: true,
-        cancelada_en: now,
-        updated_at: now,
+      // 1. Cancel reservation applying Saldo Pase Alfa policy (>= 2h refund, < 2h retain)
+      const outcome = await cancelReservationWithWalletPolicyServer({
+        db,
+        reservationId,
+        reason: 'Cancelada por cliente desde botones interactivos del chat',
+        actorLabel: 'Cliente (Botón Interactivo)',
       });
 
       // 2. Mark action in message metadata
@@ -539,9 +590,13 @@ export async function handleClientAppointmentAction({
         'metadata.answered_at': now,
       });
 
-      // 3. Post reply from Janet
+      // 3. Post reply from Janet with exact wallet refund/retention outcome
       const replyMsgRef = convRef.collection('mensajes').doc();
-      const replyText = `Tu cita ha sido cancelada conforme a lo solicitado y el turno ha quedado liberado. 💈\n\nSi deseas agendar en otra ocasión, aquí estaré lista para ayudarte. ¡Hasta pronto!`;
+      const replyText = outcome.refundedAmount > 0
+        ? `Tu cita ha sido cancelada a tiempo y abonamos el 100% de tu anticipo (+$${outcome.refundedAmount.toFixed(2)} MXN) a tu Saldo Pase Alfa (nuevo saldo disponible: $${outcome.newBalance.toFixed(2)} MXN, sin fecha de vencimiento). 💈\n\nCuando gustes agendar de nuevo, aquí estaré lista para ayudarte.`
+        : outcome.retainedAmount > 0
+          ? `Tu cita ha sido cancelada y el turno quedó liberado. Por haberse cancelado con menos de ${outcome.minHoursRequired} horas de anticipación, el anticipo de $${outcome.retainedAmount.toFixed(2)} MXN fue retenido conforme a las políticas vigentes. 💈`
+          : `Tu cita ha sido cancelada conforme a lo solicitado y el turno ha quedado liberado. 💈\n\nSi deseas agendar en otra ocasión, aquí estaré lista para ayudarte. ¡Hasta pronto!`;
 
       await replyMsgRef.set({
         id: replyMsgRef.id,
@@ -681,8 +736,8 @@ export async function sendAppointmentChatReminder({
       res.items && res.items.length > 0
         ? res.items.map((i: any) => i.nombre || i.servicio).join(', ')
         : res.servicio || 'Servicio de Barbería';
-    const googleMapsUrl = 'https://maps.google.com/?q=VATOS+ALFA+Barber+Shop+Av+Cerro+Sombrerete+1001+Col+Cipreses';
-    const locationStr = `[Av. Cerro Sombrerete 1001, Col. Cipreses (Suc. Sombrerete)](${googleMapsUrl})`;
+    const branchLoc = await resolveActiveBranchLocation(db, res.local_id);
+    const locationStr = branchLoc.formattedMarkdown;
 
     const formattedMessage = tpl
       .replace(/{nombre}/g, clientName)
@@ -959,7 +1014,7 @@ export async function autoReactivateInactiveConversations() {
               timestamp: nowDate,
               tipo: 'texto',
               metadata: {
-                botName: 'Janet',
+                botName: 'Janeth',
                 is_auto_reactivation: true,
                 reactivation_reason: 'inactivity',
               },
@@ -1009,13 +1064,14 @@ export async function sendTestChatReminder({
     const btnCancelText = sofiaConfig?.chatButtonCancelText || 'Cancelar';
 
     const targetName = clientName || convSnap.data()?.cliente_nombre || 'Cliente';
+    const branchLocTest = await resolveActiveBranchLocation(db);
     const formattedMessage = tpl
       .replace(/{nombre}/g, targetName)
       .replace(/{fecha}/g, new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium' }).format(now))
       .replace(/{hora}/g, '17:00')
       .replace(/{profesional}/g, 'Carlos Barber')
       .replace(/{servicios}/g, 'Corte de cabello')
-      .replace(/{ubicacion}/g, '[Av. Cerro Sombrerete 1001, Col. Cipreses (Suc. Sombrerete)](https://maps.google.com/?q=VATOS+ALFA+Barber+Shop+Av+Cerro+Sombrerete+1001+Col+Cipreses)');
+      .replace(/{ubicacion}/g, branchLocTest.formattedMarkdown);
 
     // Check if client has a real reservation in database
     let reservationId = `test-res-${Date.now()}`;

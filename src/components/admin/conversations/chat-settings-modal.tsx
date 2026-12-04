@@ -338,7 +338,7 @@ export function ChatSettingsModal({
   preferences,
   onUpdatePreferences,
   onSavePreferences,
-  assistantName = 'Janet',
+  assistantName = 'Janeth',
 }: ChatSettingsModalProps) {
   const modalOpen = open !== undefined ? open : !!isOpen;
   const handleSave = (next: ChatPreferences) => {

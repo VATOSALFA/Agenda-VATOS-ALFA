@@ -43,6 +43,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { findReferrerClientByCodeIndexed } from '@/lib/client-lookup';
 import { useAuth } from '@/contexts/firebase-auth-context';
 import { db } from '@/lib/firebase-client';
 import {
@@ -747,16 +748,14 @@ export function QRScannerModal({
           } else if (clean.length >= 15 && clean.length <= 30 && !clean.includes(' ')) {
             clientIdToSearch = clean;
           } else if (clean.toUpperCase().startsWith('ALFA-')) {
-            // Validación Zero-Trust de Doble Factor para Código de Referido (ALFA-NOMBRE-XXXX)
+            // Validación Zero-Trust de Doble Factor para Código de Referido (ALFA-NOMBRE-XXXX) usando búsqueda indexada
             let hostClient: Client | null = null;
             let referralError: string | undefined;
             let suffixPart = clean.toUpperCase().split('-')[2] || 'ALFA';
 
             if (db) {
               try {
-                const qSnap = await getDocs(collection(db, 'clientes'));
-                const allClients = qSnap.docs.map(d => ({ id: d.id, ...d.data() } as Client));
-                const matchResult = findMatchingReferrerClient(allClients, clean);
+                const matchResult = await findReferrerClientByCodeIndexed(db, clean);
                 hostClient = matchResult.hostClient;
                 referralError = matchResult.error;
                 if (matchResult.parsed.suffix) {

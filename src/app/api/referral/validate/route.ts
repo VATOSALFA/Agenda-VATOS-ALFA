@@ -212,20 +212,30 @@ export async function POST(req: NextRequest) {
 
       const discountPct = Math.max(1, Math.min(100, Number(referralCfg.descuento_amigo_pct || 20)));
       const rewardCoins = Math.max(0, Number(referralCfg.recompensa_anfitrion_coins || 500));
+      const minBaseServiceAmount = Math.max(0, Number(referralCfg.consumo_minimo_mxn || 0));
       const hostFirstName = String(hostClient.nombre || 'Miembro Alfa').trim().split(/\s+/)[0];
       const hostFullName = `${hostClient.nombre || ''} ${hostClient.apellido || ''}`.trim();
+      const referralMsg = `¡Código validado! Invitación de ${hostFirstName}: tienes -${discountPct}% de descuento en los servicios de tu primera visita.`;
 
       return NextResponse.json(
         {
           ok: true,
+          valid: true,
           kind: 'referral',
           code: parsed.fullCode,
           discountPercent: discountPct,
+          discountFixed: 0,
+          discountAmountFixed: 0,
+          minBaseServiceAmount,
           rewardCoins,
+          rewardHostCoins: rewardCoins,
           referrerId: hostClient.id,
           referrerName: hostFullName,
           referrerFirstName: hostFirstName,
-          message: `¡Código validado! Invitación de ${hostFirstName}: tienes -${discountPct}% de descuento en los servicios de tu primera visita.`,
+          title: `Invitación de ${hostFirstName}`,
+          promoTitle: `Invitación de ${hostFirstName}`,
+          promoDescription: referralMsg,
+          message: referralMsg,
         },
         { headers: CORS_HEADERS }
       );
@@ -262,21 +272,30 @@ export async function POST(req: NextRequest) {
     const discountPercent = Number(promoData.descuento_porcentaje || promoData.descuento || (pctMatch ? pctMatch[1] : 0) || 0);
     const discountFixed = Number(promoData.descuento_fijo || (fixedMatch ? fixedMatch[1] : 0) || 0);
 
+    const promoTitle = String(promoData.titulo || promoData.nombre || 'Promoción Aplicada');
+    const promoDescription = String(promoData.descripcion || '');
+    const promoMsg =
+      discountPercent > 0
+        ? `¡Cupón "${rawCode}" aplicado! Tienes -${discountPercent}% de descuento.`
+        : discountFixed > 0
+          ? `¡Cupón "${rawCode}" aplicado! Tienes -$${discountFixed.toFixed(2)} MXN de descuento.`
+          : `¡Cupón "${rawCode}" aplicado!`;
+
     return NextResponse.json(
       {
         ok: true,
+        valid: true,
         kind: 'promo',
         promoId: matchedPromoDoc.id,
         code: rawCode,
-        title: String(promoData.titulo || 'Promoción Aplicada'),
+        title: promoTitle,
+        promoTitle,
+        promoDescription,
         discountPercent,
         discountFixed,
-        message:
-          discountPercent > 0
-            ? `¡Cupón "${rawCode}" aplicado! Tienes -${discountPercent}% de descuento.`
-            : discountFixed > 0
-              ? `¡Cupón "${rawCode}" aplicado! Tienes -$${discountFixed.toFixed(2)} MXN de descuento.`
-              : `¡Cupón "${rawCode}" aplicado!`,
+        discountAmountFixed: discountFixed,
+        minBaseServiceAmount: Number(promoData.consumo_minimo || promoData.min_amount || 0),
+        message: promoMsg,
       },
       { headers: CORS_HEADERS }
     );

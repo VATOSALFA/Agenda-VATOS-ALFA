@@ -8,6 +8,7 @@ import { ai } from '@/ai/genkit';
 import { getDb } from '@/lib/firebase-server';
 import { sanitizeExternalUntrustedText } from '@/lib/ai/ceo-security';
 import { getMexicoDateInfo } from '@/lib/ai/agent-utils';
+import { resolveActiveBranchLocation } from '@/lib/branch-location-helper';
 import { parseClientCustomDuration } from '@/lib/client-notes-helper';
 import {
   findBarber,
@@ -47,8 +48,8 @@ export function getCallerInfo(quienSolicita?: string) {
   const assistantName =
     store?.assistantName ||
     (store?.operatorRole === 'Administrador general' || operatorName.includes('Alejandro')
-      ? 'Janet CEO'
-      : 'Janet Gerencia');
+      ? 'Janeth CEO'
+      : 'Janeth Gerencia');
   const creatorDisplay = `${assistantName} (${operatorName})`;
   const auditUserId =
     store?.operatorId ||
@@ -770,7 +771,7 @@ async function createNewClientOfficialForGerencia(
     userRole: params.caller.auditUserRole,
     severity: 'info',
     entityId: newDocRef.id,
-    localId: 'rkbEgvwP67JliXQ1Qeyj',
+    localId: (await resolveActiveBranchLocation(db)).id,
     timestamp: FieldValue.serverTimestamp(),
   });
 
@@ -1259,7 +1260,7 @@ export const agendarCitaSucursalTool = ai.defineTool(
       };
     }
     const barberDisplayName = prof.publicName || prof.name || 'Barbero';
-    const defaultLocalId = prof.local_id || prof.localId || 'rkbEgvwP67JliXQ1Qeyj';
+    const defaultLocalId = prof.local_id || prof.localId || (await resolveActiveBranchLocation(db)).id;
 
     // Helper local para calcular servicio y validar disponibilidad del barbero antes de crear clientes o citas
     const buildServiceAndValidateSlot = async (clientNotes?: string) => {
@@ -1683,7 +1684,7 @@ export const agendarCitaSucursalTool = ai.defineTool(
       anticipo_pagado: 0,
       anticipoPagado: 0,
       anticipo_esperado: finalRequiresDeposit ? expectedDeposit : 0,
-      monto_anticipo: finalRequiresDeposit ? expectedDeposit : 0,
+      monto_anticipo: 0,
       requiere_anticipo: finalRequiresDeposit,
       estado: finalEstado,
       pago_estado: finalPagoEstado,
@@ -2010,7 +2011,7 @@ export const reagendarCitaSucursalTool = ai.defineTool(
       db,
       barber: targetProf,
       dateStr: effectiveFecha,
-      localId: targetProf.local_id || 'rkbEgvwP67JliXQ1Qeyj',
+      localId: targetProf.local_id || (await resolveActiveBranchLocation(db)).id,
     });
 
     if (!forzarSobrecupo) {
@@ -2122,7 +2123,7 @@ export const reagendarCitaSucursalTool = ai.defineTool(
       saldo_pendiente: nuevoSaldoPendiente,
       requiere_anticipo: nextRequiereAnticipo,
       anticipo_esperado: nextAnticipoEsperado,
-      monto_anticipo: nextAnticipoEsperado,
+      monto_anticipo: anticipoPagado > 0 ? anticipoPagado : 0,
       estado: nextEstado,
       pago_estado: nextPagoEstado,
       items: updatedItems.length > 0 ? updatedItems : resData.items,
@@ -2165,7 +2166,7 @@ export const reagendarCitaSucursalTool = ai.defineTool(
       userRole: caller.auditUserRole,
       severity: 'info',
       entityId: matchedDoc.id,
-      localId: targetProf.local_id || 'rkbEgvwP67JliXQ1Qeyj',
+      localId: targetProf.local_id || (await resolveActiveBranchLocation(db)).id,
       timestamp: FieldValue.serverTimestamp(),
     });
 
@@ -2241,7 +2242,7 @@ export const consultarDisponibilidadBarberosSucursalTool = ai.defineTool(
       }
     }
 
-    const defaultLocalId = activeProfessionals[0]?.local_id || 'rkbEgvwP67JliXQ1Qeyj';
+    const defaultLocalId = activeProfessionals[0]?.local_id || (await resolveActiveBranchLocation(db)).id;
     const disponibilidad: any[] = [];
 
     for (const barber of targetBarbers) {
@@ -2404,7 +2405,7 @@ export const gestionarHorarioBarberoSucursalTool = ai.defineTool(
           hora_inicio: start,
           hora_fin: end,
           creado_en: Timestamp.now(),
-          creado_por: caller.creatorDisplay || 'Janet Gerencia',
+          creado_por: caller.creatorDisplay || 'Janeth Gerencia',
           motivo: cleanMotivo,
         });
         jornadaId = newDocRef.id;
@@ -2758,7 +2759,7 @@ export const gestionarJornadaEspecialSucursalTool = ai.defineTool(
           hora_inicio: start,
           hora_fin: end,
           creado_en: Timestamp.now(),
-          creado_por: caller.creatorDisplay || 'Janet Gerencia',
+          creado_por: caller.creatorDisplay || 'Janeth Gerencia',
           motivo: cleanMotivo,
         });
         jornadaId = newDocRef.id;
@@ -2925,7 +2926,16 @@ export const gestionarHorarioSemanalFijoProfesionalTool = ai.defineTool(
 
     const normalizeTime = (t?: string, isEnd = false): string => {
       if (!t) return isEnd ? '20:00' : '10:00';
-      const clean = t.trim().toLowerCase();
+      const clean = t.trim().toLowerCase().replace(/\s+/g, '');
+      const ampmMatch = clean.match(/^(\d{1,2})(?::(\d{2}))?(am|pm)$/);
+      if (ampmMatch) {
+        let h = parseInt(ampmMatch[1], 10);
+        const m = ampmMatch[2] ? parseInt(ampmMatch[2], 10) : 0;
+        const suffix = ampmMatch[3];
+        if (suffix === 'pm' && h < 12) h += 12;
+        if (suffix === 'am' && h === 12) h = 0;
+        return `${String(Math.min(23, Math.max(0, h))).padStart(2, '0')}:${String(Math.min(59, Math.max(0, m))).padStart(2, '0')}`;
+      }
       if (/^\d{1,2}$/.test(clean)) {
         let n = parseInt(clean, 10);
         if (n >= 1 && n <= 7) n += 12;
@@ -3345,6 +3355,7 @@ export async function ejecutarIngresoStockInventario({
 
   const unitsToAdd = Math.max(1, Math.round(Number(cantidad) || 1));
   const auditMotivo = motivo?.trim() || 'Ingreso de mercancía por Gerencia';
+  const invBranchLoc = await resolveActiveBranchLocation(db);
 
   const { currentStock, newStock } = await db.runTransaction(async (tx) => {
     const prodRef = db.collection('productos').doc(targetProduct.id);
@@ -3360,7 +3371,7 @@ export async function ejecutarIngresoStockInventario({
     const movRef = db.collection('movimientos_inventario').doc();
     tx.set(movRef, {
       date: Timestamp.now(),
-      local_id: 'rkbEgvwP67JliXQ1Qeyj', // Suc. Sombrerete
+      local_id: invBranchLoc.id,
       product_id: targetProduct.id,
       presentation_id: targetProduct.presentation_id || 'default',
       from: cur,
@@ -3368,7 +3379,7 @@ export async function ejecutarIngresoStockInventario({
       cause: auditMotivo,
       staff_id: caller.auditUserId,
       staff_name: caller.operatorName,
-      local_name: 'Suc. Sombrerete',
+      local_name: invBranchLoc.name,
       concepto: `Ingreso de mercancía por ${caller.assistantName}`,
       comment: `${unitsToAdd} unidad(es) ingresada(s) al inventario a solicitud de ${caller.operatorName}`,
       product_name: targetProduct.nombre,
@@ -3619,12 +3630,13 @@ export const consultarArqueoCajaSucursalTool = ai.defineTool(
       localId: z
         .string()
         .optional()
-        .describe('ID opcional del local. Por defecto consulta Suc. Sombrerete.'),
+        .describe('ID opcional del local. Por defecto consulta la sucursal activa principal.'),
     }),
   },
   async ({ localId }) => {
     const db = getDb();
-    const targetLocalId = localId || 'rkbEgvwP67JliXQ1Qeyj'; // Suc. Sombrerete
+    const resolvedBranch = await resolveActiveBranchLocation(db, localId);
+    const targetLocalId = localId || resolvedBranch.id;
 
     // 1. Obtener último corte de caja
     const cutsSnap = await db
@@ -3884,10 +3896,12 @@ export const registrarSalidaInsumoCabinaTool = ai.defineTool(
         ? `Uso interno para ${destinatarioOArea || 'cabina de barbería'}`
         : 'Producto dañado o merma');
 
+    const outBranchLoc = await resolveActiveBranchLocation(db);
+
     // Registrar en movimientos_inventario para trazabilidad oficial
     const movRef = await db.collection('movimientos_inventario').add({
       date: Timestamp.now(),
-      local_id: 'rkbEgvwP67JliXQ1Qeyj', // Suc. Sombrerete
+      local_id: outBranchLoc.id,
       product_id: targetProduct.id,
       presentation_id: targetProduct.presentation_id || 'default',
       from: currentStock,
@@ -3895,7 +3909,7 @@ export const registrarSalidaInsumoCabinaTool = ai.defineTool(
       cause: causaTexto,
       staff_id: caller.auditUserId,
       staff_name: caller.operatorName,
-      local_name: 'Suc. Sombrerete',
+      local_name: outBranchLoc.name,
       concepto: conceptoTexto,
       comment: `${unitsToSub} unidad(es) descontada(s) por ${conceptoTexto.toLowerCase()}${
         destinatarioOArea ? ` para ${destinatarioOArea}` : ''
@@ -3912,7 +3926,7 @@ export const registrarSalidaInsumoCabinaTool = ai.defineTool(
       userRole: caller.auditUserRole,
       severity: 'info',
       entityId: movRef.id,
-      localId: 'rkbEgvwP67JliXQ1Qeyj',
+      localId: outBranchLoc.id,
       timestamp: FieldValue.serverTimestamp(),
     });
 
@@ -4436,7 +4450,7 @@ export const consultarCitasPendientesConfirmacionWhatsAppTool = ai.defineTool(
       mensajeTexto: string;
     }> = [];
 
-    resSnap.forEach((doc) => {
+    for (const doc of resSnap.docs) {
       const r = doc.data();
       if (
         r.estado === 'Cancelado' ||
@@ -4444,12 +4458,12 @@ export const consultarCitasPendientesConfirmacionWhatsAppTool = ai.defineTool(
         r.estado === 'Completado' ||
         r.estado === 'Venta completada'
       ) {
-        return;
+        continue;
       }
 
       // Si ya se le envió confirmación WhatsApp o por app
       if (r.whatsappConfirmationSent === true || (r as any).confirmationSentViaApp === true) {
-        return;
+        continue;
       }
 
       const clientName = (
@@ -4460,7 +4474,7 @@ export const consultarCitasPendientesConfirmacionWhatsAppTool = ai.defineTool(
       ).trim();
 
       if (!clientName || clientName.toLowerCase() === 'undefined' || clientName.toLowerCase() === 'bloqueo') {
-        return;
+        continue;
       }
 
       const rawPhone = String(r.customer?.telefono || r.telefono || '').replace(/\D/g, '');
@@ -4471,7 +4485,8 @@ export const consultarCitasPendientesConfirmacionWhatsAppTool = ai.defineTool(
         (Array.isArray(r.items) ? r.items.map((i: any) => i.nombre).join(', ') : 'Corte de cabello');
       const horario = `${r.hora_inicio || ''} - ${r.hora_fin || ''}`;
 
-      const textoWhatsApp = `¡Hola *${clientName}*, tu cita en VATOS ALFA Sombrerete está confirmada! 🎉\n\n💈 *Servicio(s):* ${servicioName}\n📅 *Fecha:* ${targetDate}\n⏰ *Hora:* ${r.hora_inicio || ''} hrs\n👤 *Profesional:* ${barberoName}\n📍 *Ubicación:* Suc. Sombrerete (Plaza Ubika)\n\n_Favor de llegar 5 minutos antes de tu cita. Podrás cancelar hasta 2 horas antes._`;
+      const branchInfo = await resolveActiveBranchLocation(db, r.local_id);
+      const textoWhatsApp = `¡Hola *${clientName}*, tu cita en VATOS ALFA (${branchInfo.name}) está confirmada! 🎉\n\n💈 *Servicio(s):* ${servicioName}\n📅 *Fecha:* ${targetDate}\n⏰ *Hora:* ${r.hora_inicio || ''} hrs\n👤 *Profesional:* ${barberoName}\n📍 *Ubicación:* ${branchInfo.name} (${branchInfo.address})\n\n_Favor de llegar 5 minutos antes de tu cita. Podrás cancelar hasta 2 horas antes._`;
 
       const linkWa = cleanPhone
         ? `https://wa.me/52${cleanPhone}?text=${encodeURIComponent(textoWhatsApp)}`
@@ -4487,7 +4502,7 @@ export const consultarCitasPendientesConfirmacionWhatsAppTool = ai.defineTool(
         enlaceWhatsApp: linkWa,
         mensajeTexto: textoWhatsApp,
       });
-    });
+    }
 
     pendientes.sort((a, b) => a.horario.localeCompare(b.horario));
 
@@ -5186,7 +5201,7 @@ export const gestionarExencionYCodigosAnticipoSucursalTool = ai.defineTool(
   {
     name: 'gestionar_exencion_y_codigos_anticipo_sucipo_sucursal'.replace('_sucipo_', '_'),
     description:
-      'Permite a Janet (Gerencia o Dirección General): 1) Generar un código de autorización temporal de un solo uso de 4 dígitos para Recepción/Caja/Anticipos; 2) Exentar por esta ocasión el anticipo de una cita específica aplicando un código de un solo uso auditado para confirmarla al 100%; 3) Marcar o desmarcar a un cliente como Exento de Anticipo permanente en la base de datos de Clientes (se revoca automáticamente si acumula 2 faltas).',
+      'Permite a Janeth (Gerencia o Dirección General): 1) Generar un código de autorización temporal de un solo uso de 4 dígitos para Recepción/Caja/Anticipos; 2) Exentar por esta ocasión el anticipo de una cita específica aplicando un código de un solo uso auditado para confirmarla al 100%; 3) Marcar o desmarcar a un cliente como Exento de Anticipo permanente en la base de datos de Clientes (se revoca automáticamente si acumula 2 faltas).',
     inputSchema: z.object({
       accion: z
         .enum([
@@ -5309,7 +5324,7 @@ export const gestionarExencionYCodigosAnticipoSucursalTool = ai.defineTool(
         userRole: caller.auditUserRole,
         severity: 'info',
         entityId: docRef.id,
-        localId: 'rkbEgvwP67JliXQ1Qeyj',
+        localId: (await resolveActiveBranchLocation(db)).id,
         timestamp: FieldValue.serverTimestamp(),
       });
 
@@ -5383,12 +5398,19 @@ export const gestionarExencionYCodigosAnticipoSucursalTool = ai.defineTool(
       const freshResSnap = await db.collection('reservas').doc(targetResDoc.id).get();
       const freshResData = freshResSnap.exists ? freshResSnap.data() || {} : targetResDoc;
       const freshStatus = String(freshResData.pago_estado || '').trim();
+      const freshResEstado = String(freshResData.estado || '').trim();
+      const isExplicitlyUnpaidPending =
+        freshStatus === 'pendiente_anticipo' ||
+        freshStatus === 'pending_payment' ||
+        freshResEstado === 'Pendiente de pago';
       let existingPaidAmt = Math.max(
         Number(freshResData.anticipo_pagado || 0),
         Number(freshResData.anticipoPagado || 0),
         Number(freshResData.monto_pagado_real || 0),
         Number(freshResData.monto_pagado || 0),
-        Number(freshResData.monto_anticipo || 0)
+        Number(freshResData.pagado_con_monedero || 0),
+        // Solo considerar monto_anticipo como pagado si la cita NO está explícitamente en pendiente de pago
+        isExplicitlyUnpaidPending ? 0 : Number(freshResData.monto_anticipo || 0)
       );
       let hasExistingPayment =
         existingPaidAmt > 0 ||
@@ -5475,7 +5497,7 @@ export const gestionarExencionYCodigosAnticipoSucursalTool = ai.defineTool(
         userRole: caller.auditUserRole,
         severity: 'warning',
         entityId: targetResDoc.id,
-        localId: targetResDoc.local_id || 'rkbEgvwP67JliXQ1Qeyj',
+        localId: targetResDoc.local_id || (await resolveActiveBranchLocation(db)).id,
         timestamp: FieldValue.serverTimestamp(),
       });
 
@@ -5536,14 +5558,19 @@ export const gestionarExencionYCodigosAnticipoSucursalTool = ai.defineTool(
 
       for (const rDoc of pendingResSnap.docs) {
         const rData = rDoc.data();
+        const rPagoEstado = String(rData.pago_estado || '').trim();
+        const rIsUnpaidPending =
+          rPagoEstado === 'pendiente_anticipo' ||
+          rPagoEstado === 'pending_payment' ||
+          String(rData.estado || '').trim() === 'Pendiente de pago';
         const rPaidAmt = Math.max(
           Number(rData.anticipo_pagado || 0),
           Number(rData.anticipoPagado || 0),
           Number(rData.monto_pagado_real || 0),
           Number(rData.monto_pagado || 0),
-          Number(rData.monto_anticipo || 0)
+          Number(rData.pagado_con_monedero || 0),
+          rIsUnpaidPending ? 0 : Number(rData.monto_anticipo || 0)
         );
-        const rPagoEstado = String(rData.pago_estado || '').trim();
         const rAlreadyPaid =
           rPaidAmt > 0 ||
           rPagoEstado === 'deposit_paid' ||
@@ -5586,7 +5613,7 @@ export const gestionarExencionYCodigosAnticipoSucursalTool = ai.defineTool(
       userRole: caller.auditUserRole,
       severity: 'info',
       entityId: client.id,
-      localId: 'rkbEgvwP67JliXQ1Qeyj',
+      localId: (await resolveActiveBranchLocation(db)).id,
       timestamp: FieldValue.serverTimestamp(),
     });
 
@@ -5605,27 +5632,65 @@ export const gestionarExencionYCodigosAnticipoSucursalTool = ai.defineTool(
   }
 );
 
-export function getGerenciaAgentTools() {
-  return [
-    consultarOperacionDiaSucursalTool,
-    buscarClienteSucursalTool,
-    registrarClienteSucursalTool,
-    consultarDisponibilidadBarberosSucursalTool,
-    agendarCitaSucursalTool,
-    reagendarCitaSucursalTool,
-    gestionarHorarioBarberoSucursalTool,
-    gestionarJornadaEspecialSucursalTool,
-    gestionarHorarioSemanalFijoProfesionalTool,
-    gestionarCatalogoServiciosSucursalTool,
-    gestionarExencionYCodigosAnticipoSucursalTool,
-    proponerCancelacionOEliminacionSucursalTool,
-    consultarYGestionarInventarioInsumosTool,
-    ingresarStockInventarioTool,
-    consultarArqueoCajaSucursalTool,
-    registrarSalidaInsumoCabinaTool,
-    consultarRendimientoBarberoSucursalTool,
-    consultarPerfilCliente360Tool,
-    actualizarNotasClienteTool,
-    consultarCitasPendientesConfirmacionWhatsAppTool,
-  ];
+export interface GerenciaPermissionsConfig {
+  gerenciaAllowAgenda?: boolean;
+  gerenciaAllowAuthCodes?: boolean;
+  gerenciaAllowClients?: boolean;
+  gerenciaAllowSchedules?: boolean;
+  gerenciaAllowInventory?: boolean;
+  gerenciaAllowServicesAndCash?: boolean;
+}
+
+export function getGerenciaAgentTools(perms?: GerenciaPermissionsConfig) {
+  const allowAgenda = perms?.gerenciaAllowAgenda !== false;
+  const allowAuthCodes = perms?.gerenciaAllowAuthCodes !== false;
+  const allowClients = perms?.gerenciaAllowClients !== false;
+  const allowSchedules = perms?.gerenciaAllowSchedules !== false;
+  const allowInventory = perms?.gerenciaAllowInventory !== false;
+  const allowServicesAndCash = perms?.gerenciaAllowServicesAndCash !== false;
+
+  const tools: any[] = [];
+  if (allowAgenda) {
+    tools.push(
+      consultarOperacionDiaSucursalTool,
+      consultarDisponibilidadBarberosSucursalTool,
+      agendarCitaSucursalTool,
+      reagendarCitaSucursalTool,
+      consultarCitasPendientesConfirmacionWhatsAppTool
+    );
+  }
+  if (allowClients) {
+    tools.push(
+      buscarClienteSucursalTool,
+      registrarClienteSucursalTool,
+      consultarPerfilCliente360Tool,
+      actualizarNotasClienteTool
+    );
+  }
+  if (allowSchedules) {
+    tools.push(
+      gestionarHorarioBarberoSucursalTool,
+      gestionarJornadaEspecialSucursalTool,
+      gestionarHorarioSemanalFijoProfesionalTool
+    );
+  }
+  if (allowServicesAndCash) {
+    tools.push(
+      gestionarCatalogoServiciosSucursalTool,
+      proponerCancelacionOEliminacionSucursalTool,
+      consultarArqueoCajaSucursalTool,
+      consultarRendimientoBarberoSucursalTool
+    );
+  }
+  if (allowAuthCodes) {
+    tools.push(gestionarExencionYCodigosAnticipoSucursalTool);
+  }
+  if (allowInventory) {
+    tools.push(
+      consultarYGestionarInventarioInsumosTool,
+      ingresarStockInventarioTool,
+      registrarSalidaInsumoCabinaTool
+    );
+  }
+  return tools;
 }

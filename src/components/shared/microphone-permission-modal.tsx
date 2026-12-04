@@ -34,7 +34,7 @@ export function MicrophonePermissionModal({
   isOpen,
   onOpenChange,
   onPermissionGranted,
-  assistantName = 'Janet',
+  assistantName = 'Janeth',
 }: MicrophonePermissionModalProps) {
   const { toast } = useToast();
   const [isRetrying, setIsRetrying] = useState<boolean>(false);

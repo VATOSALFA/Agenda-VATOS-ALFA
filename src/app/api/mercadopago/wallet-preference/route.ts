@@ -1,7 +1,7 @@
 import { MercadoPagoConfig, Preference } from 'mercadopago';
 import { NextRequest, NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
-import { getDb } from '@/lib/firebase-server';
+import { getAuth, getDb } from '@/lib/firebase-server';
 import { checkRateLimit, getRequestIp } from '@/lib/server-auth';
 import {
   getClientWalletBalance,
@@ -64,6 +64,25 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const authHeader = req.headers.get('authorization') || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!bearerToken) {
+      return NextResponse.json(
+        { error: 'Sesión requerida para iniciar una recarga de Saldo Pase Alfa.' },
+        { status: 401, headers: CORS_HEADERS }
+      );
+    }
+
+    let decodedToken: any;
+    try {
+      decodedToken = await getAuth().verifyIdToken(bearerToken);
+    } catch {
+      return NextResponse.json(
+        { error: 'Sesión expirada o inválida. Vuelve a iniciar sesión en la App.' },
+        { status: 401, headers: CORS_HEADERS }
+      );
+    }
+
     const body = await req.json().catch(() => ({}));
     const clientId = String(body?.clientId || '').trim();
     const rawAmount = Number(body?.amount || 0);
@@ -90,6 +109,35 @@ export async function POST(req: NextRequest) {
     }
 
     const clientData = clientDoc.data() || {};
+    const tokenUid = String(decodedToken.uid || '');
+    const tokenEmail = String(decodedToken.email || '').toLowerCase().trim();
+    const tokenPhone = String(decodedToken.phone_number || '').replace(/\D/g, '').slice(-10);
+    const authClientEmail = String(clientData.correo || clientData.email || clientData.correo_app || '')
+      .toLowerCase()
+      .trim();
+    const authClientPhone = String(clientData.telefono || '').replace(/\D/g, '').slice(-10);
+    const isAnonSession = decodedToken.firebase?.sign_in_provider === 'anonymous';
+
+    const matchesOwner =
+      !isAnonSession &&
+      (tokenUid === clientId ||
+        (Boolean(clientData.authUid) && tokenUid === String(clientData.authUid)) ||
+        (Boolean(tokenEmail) && Boolean(authClientEmail) && tokenEmail === authClientEmail) ||
+        (tokenPhone.length === 10 && tokenPhone === authClientPhone));
+
+    if (!matchesOwner) {
+      const staffSnap = await db.collection('usuarios').doc(tokenUid).get();
+      const isActiveStaff =
+        staffSnap.exists &&
+        staffSnap.data()?.status !== 'inactive' &&
+        staffSnap.data()?.activo !== false;
+      if (!isActiveStaff) {
+        return NextResponse.json(
+          { error: 'No autorizado para recargar esta cuenta.' },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
+    }
     let hasApp = hasClientLinkedApp(clientData);
     if (!hasApp) {
       const appResSnap = await db
@@ -114,7 +162,10 @@ export async function POST(req: NextRequest) {
     }
 
     const paseAlfaData = paseAlfaDoc.exists ? paseAlfaDoc.data() || {} : {};
-    const privilegiosArr = Array.isArray(paseAlfaData.privilegios) ? paseAlfaData.privilegios : [];
+    const privilegiosArr = [
+      ...(Array.isArray(paseAlfaData.beneficios_detallados) ? paseAlfaData.beneficios_detallados : []),
+      ...(Array.isArray(paseAlfaData.privilegios) ? paseAlfaData.privilegios : []),
+    ];
     const saldoPriv = privilegiosArr.find(
       (p: any) =>
         p?.id === 'saldo_pase_alfa' ||

@@ -19,6 +19,7 @@ import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area';
 import { ChevronLeft, ChevronRight, Store, Clock, DollarSign, Phone, Eye, Plus, Lock, Pencil, Mail, User, Circle, Trash2, Loader2, Globe, Bot, Smartphone, PanelLeftClose, PanelLeftOpen, Cast, HelpCircle, CalendarDays, Zap, CheckCircle2, MoreVertical, ShieldCheck, BookOpen, Hourglass, QrCode } from 'lucide-react';
 import { format, addMinutes, subDays, isToday, parse, getHours, getMinutes, set, getDay, addDays as dateFnsAddDays } from 'date-fns';
 import { es } from 'date-fns/locale';
+import dynamic from 'next/dynamic';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { useRouter } from 'next/navigation';
@@ -59,16 +60,17 @@ import type { Profesional, Client, Service as ServiceType, ScheduleDay, Reservat
 
 import { useAgendaEvents } from './use-agenda-events';
 import { getStatusColor, formatClientName } from './agenda-utils';
-import { QuickConsultModal } from './quick-consult-modal';
-import { NewReservationForm } from '../reservations/new-reservation-form';
-import { BlockScheduleForm } from '../reservations/block-schedule-form';
-import { ReservationDetailModal } from '../reservations/reservation-detail-modal';
-import { CancelReservationModal } from '../reservations/cancel-reservation-modal';
-import { EnableScheduleModal } from '../reservations/enable-schedule-modal';
-import { ClientDetailModal } from '../clients/client-detail-modal';
 import { logAuditAction } from '@/lib/audit-logger';
 import { OverdueNotificationsPopover } from './overdue-notifications-popover';
-import { BookingRulesCheatSheetModal } from './booking-rules-cheat-sheet-modal';
+
+const QuickConsultModal = dynamic(() => import('./quick-consult-modal').then((m) => m.QuickConsultModal), { ssr: false });
+const NewReservationForm = dynamic(() => import('../reservations/new-reservation-form').then((m) => m.NewReservationForm), { ssr: false });
+const BlockScheduleForm = dynamic(() => import('../reservations/block-schedule-form').then((m) => m.BlockScheduleForm), { ssr: false });
+const ReservationDetailModal = dynamic(() => import('../reservations/reservation-detail-modal').then((m) => m.ReservationDetailModal), { ssr: false });
+const CancelReservationModal = dynamic(() => import('../reservations/cancel-reservation-modal').then((m) => m.CancelReservationModal), { ssr: false });
+const EnableScheduleModal = dynamic(() => import('../reservations/enable-schedule-modal').then((m) => m.EnableScheduleModal), { ssr: false });
+const ClientDetailModal = dynamic(() => import('../clients/client-detail-modal').then((m) => m.ClientDetailModal), { ssr: false });
+const BookingRulesCheatSheetModal = dynamic(() => import('./booking-rules-cheat-sheet-modal').then((m) => m.BookingRulesCheatSheetModal), { ssr: false });
 import { playAgendaClickSound } from '@/lib/notification-sound';
 import { isExpiredPendingDepositReservation, isPendingDepositReservation, canMarkWaitingRoomInPerson } from '@/lib/booking-rules';
 import { getNormalizedDayOfWeek, getEffectiveBarberDaySchedule } from '@/lib/scheduling/schedule-engine';
@@ -130,21 +132,37 @@ interface EmpresaSettings {
 
 const ROW_HEIGHT = 48; // This is the visual height of one time slot row in the agenda.
 
-const useCurrentTime = () => {
-  const [time, setTime] = useState<Date | null>(null);
+const CurrentTimeLine = ({
+  date,
+  startHour,
+  endHour,
+  slotDurationMinutes,
+}: {
+  date: Date | undefined;
+  startHour: number;
+  endHour: number;
+  slotDurationMinutes: number;
+}) => {
+  const [now, setNow] = useState<Date | null>(null);
 
   useEffect(() => {
-    // Set time on mount to avoid server/client mismatch
-    setTime(new Date());
-
+    setNow(new Date());
     const timer = setInterval(() => {
-      setTime(new Date());
-    }, 15000); // Update every 15 seconds for responsive deposit expiration
-
+      setNow(new Date());
+    }, 60000);
     return () => clearInterval(timer);
   }, []);
 
-  return time;
+  if (!now || !date || !isToday(date) || startHour === undefined) return null;
+  const totalMinutesNow = now.getHours() * 60 + now.getMinutes();
+  const totalMinutesStart = startHour * 60;
+  if (totalMinutesNow < totalMinutesStart || totalMinutesNow > endHour * 60) return null;
+
+  const elapsedMinutes = totalMinutesNow - totalMinutesStart;
+  const pixelsPerMinute = ROW_HEIGHT / slotDurationMinutes;
+  const top = elapsedMinutes * pixelsPerMinute;
+
+  return <div className="absolute w-full h-0.5 bg-red-500 z-20 pointer-events-none" style={{ top: `${top}px` }} />;
 };
 
 const NonWorkBlock = ({ top, height, text, onClick }: { top: number, height: number, text: string, onClick?: (e: MouseEvent<HTMLDivElement>) => void }) => (
@@ -377,12 +395,10 @@ export default function AgendaView() {
       }
     }
   }
-  const currentTime = useCurrentTime();
   const [isClientMounted, setIsClientMounted] = useState(false);
   const { toast } = useToast();
 
-  const [queryKey, setQueryKey] = useState(0);
-  const onDataRefresh = () => setQueryKey(prev => prev + 1);
+  const onDataRefresh = () => {};
 
   const [whatsappConfirmationAnimation, setWhatsappConfirmationAnimation] = useState(true);
   const [whatsappReminderAnimation, setWhatsappReminderAnimation] = useState(true);
@@ -418,12 +434,12 @@ export default function AgendaView() {
     setDate(new Date());
   }, []);
 
-  const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales', queryKey);
+  const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales');
   const { data: services, loading: servicesLoading } = useFirestoreQuery<ServiceType>('servicios');
   const { data: products, loading: productsLoading } = useFirestoreQuery<Product>('productos');
   const { data: locales, loading: localesLoading } = useFirestoreQuery<Local>('locales');
   const { data: empresaData, loading: empresaLoading } = useFirestoreQuery<EmpresaSettings>('empresa', 'main', where('__name__', '==', 'main'));
-  const { data: users, loading: usersLoading } = useFirestoreQuery<AppUser>('usuarios', queryKey);
+  const { data: users, loading: usersLoading } = useFirestoreQuery<AppUser>('usuarios');
   const logoUrl = empresaData?.[0]?.receipt_logo_url;
 
   useEffect(() => {
@@ -446,7 +462,11 @@ export default function AgendaView() {
   }, [selectedLocalId, locales]);
 
 
-  const { data: specialJourneys, loading: specialJourneysLoading } = useFirestoreQuery<any>('jornadas_especiales', `special-${date ? format(date, 'yyyy-MM-dd') : ''}-${selectedLocalId}-${queryKey}`, ...(date ? [where('fecha', '==', format(date, 'yyyy-MM-dd'))] : []));
+  const { data: specialJourneys, loading: specialJourneysLoading } = useFirestoreQuery<any>(
+    date ? 'jornadas_especiales' : null,
+    `special-${date ? format(date, 'yyyy-MM-dd') : ''}-${selectedLocalId}`,
+    ...(date ? [where('fecha', '==', format(date, 'yyyy-MM-dd'))] : [])
+  );
 
   const reservationsQueryConstraint = useMemo(() => {
     const targetDate = date || new Date();
@@ -465,16 +485,24 @@ export default function AgendaView() {
     ];
   }, [date, selectedLocalId]);
 
-  const reservationsQueryKey = useMemo(() => `reservations-${format(date || new Date(), 'yyyy-MM-dd')}-${selectedLocalId}-${queryKey}`, [date, selectedLocalId, queryKey]);
-  const blocksQueryKey = useMemo(() => `blocks-${format(date || new Date(), 'yyyy-MM-dd')}-${selectedLocalId}-${queryKey}`, [date, selectedLocalId, queryKey]);
+  const reservationsQueryKey = useMemo(() => `reservations-${format(date || new Date(), 'yyyy-MM-dd')}-${selectedLocalId}`, [date, selectedLocalId]);
+  const blocksQueryKey = useMemo(() => `blocks-${format(date || new Date(), 'yyyy-MM-dd')}-${selectedLocalId}`, [date, selectedLocalId]);
 
-  const { data: reservations, loading: reservationsLoading } = useFirestoreQuery<Reservation>('reservas', reservationsQueryKey, ...(reservationsQueryConstraint || []));
+  const { data: reservations, loading: reservationsLoading } = useFirestoreQuery<Reservation>(
+    selectedLocalId ? 'reservas' : null,
+    reservationsQueryKey,
+    ...(reservationsQueryConstraint || [])
+  );
   const { data: sandboxReservations, loading: sandboxReservationsLoading } = useFirestoreQuery<Reservation>(
-    'reservas_sandbox',
+    isLocalhost && selectedLocalId ? 'reservas_sandbox' : null,
     `sandbox-${reservationsQueryKey}`,
     ...(reservationsQueryConstraint || [])
   );
-  const { data: timeBlocks, loading: timeBlocksLoading } = useFirestoreQuery<TimeBlock>('bloqueos_horario', blocksQueryKey, ...(blocksQueryConstraint || []));
+  const { data: timeBlocks, loading: timeBlocksLoading } = useFirestoreQuery<TimeBlock>(
+    selectedLocalId ? 'bloqueos_horario' : null,
+    blocksQueryKey,
+    ...(blocksQueryConstraint || [])
+  );
 
   const { timeSlots, startHour, endHour } = useMemo(() => {
     if (!selectedLocal || !selectedLocal.schedule) {
@@ -552,14 +580,16 @@ export default function AgendaView() {
   const [clientsLoading, setClientsLoading] = useState(false);
   const fetchedClientIdsRef = useRef<Set<string>>(new Set());
 
+  const defaultBranchId = selectedLocalId || selectedLocal?.id || '';
+
   const normalizedRealReservations = useMemo(() => {
     const matchesSelectedLocal = (r: Reservation) => {
       if (!selectedLocalId) return true;
       const rLocal = (r as any).local_id || (r as any).sucursal_id || '';
       if (!rLocal || rLocal === selectedLocalId) return true;
       if (
-        selectedLocalId === 'rkbEgvwP67JliXQ1Qeyj' &&
-        (rLocal === 'sombrerete' || rLocal === 'cipreses')
+        (rLocal === 'sombrerete' || rLocal === 'cipreses') &&
+        (!selectedLocal || /sombrerete|cipreses/i.test(String(selectedLocal.name || '')))
       ) {
         return true;
       }
@@ -580,13 +610,13 @@ export default function AgendaView() {
         if (isMobileUnpaidMarkedPaid || (r as any).local_id === 'sombrerete') {
           return {
             ...r,
-            local_id: selectedLocalId || 'rkbEgvwP67JliXQ1Qeyj',
+            local_id: defaultBranchId || (r as any).local_id,
             ...(isMobileUnpaidMarkedPaid ? { pago_estado: 'Pendiente' } : {}),
           };
         }
         return r;
       });
-  }, [reservations, selectedLocalId]);
+  }, [reservations, selectedLocalId, selectedLocal, defaultBranchId]);
 
   // Auto-heal reservations created from mobile app with legacy branch slug 'sombrerete'
   const healedMobileIdsRef = useRef<Set<string>>(new Set());
@@ -594,7 +624,9 @@ export default function AgendaView() {
     if (!db || !reservations || reservations.length === 0) return;
     reservations.forEach(r => {
       if (!r?.id || healedMobileIdsRef.current.has(r.id)) return;
-      const needsLocalFix = (r as any).local_id === 'sombrerete' || (r as any).local_id === 'cipreses';
+      const needsLocalFix = Boolean(
+        defaultBranchId && ((r as any).local_id === 'sombrerete' || (r as any).local_id === 'cipreses')
+      );
       const needsPagoFix =
         ((r as any).origen === 'app_movil' || (r as any).canal_reserva === 'app_movil') &&
         r.pago_estado === 'Pagado' &&
@@ -606,12 +638,12 @@ export default function AgendaView() {
       if (needsLocalFix || needsPagoFix) {
         healedMobileIdsRef.current.add(r.id);
         const updates: Record<string, any> = {};
-        if (needsLocalFix) updates.local_id = 'rkbEgvwP67JliXQ1Qeyj';
+        if (needsLocalFix) updates.local_id = defaultBranchId;
         if (needsPagoFix) updates.pago_estado = 'Pendiente';
         updateDoc(doc(db, 'reservas', r.id), updates).catch(() => {});
       }
     });
-  }, [reservations, db]);
+  }, [reservations, db, defaultBranchId]);
 
   const effectiveReservations = useMemo(() => {
     if (!isLocalhost) return normalizedRealReservations;
@@ -686,7 +718,7 @@ export default function AgendaView() {
       };
       fetchClientsBatch();
     }
-  }, [reservations, db]);
+  }, [effectiveReservations, db]);
 
   const clients = useMemo(() => Array.from(clientsMap.values()), [clientsMap]);
 
@@ -726,10 +758,24 @@ export default function AgendaView() {
 
   const { allEvents, eventsWithLayout } = useAgendaEvents(effectiveReservations, timeBlocks, clients, professionals);
 
+  const hasPendingDepositOnDay = useMemo(
+    () => (effectiveReservations || []).some((r) => r?.estado === 'Pendiente de pago'),
+    [effectiveReservations]
+  );
+  const [depositSweepTick, setDepositSweepTick] = useState(0);
+
+  useEffect(() => {
+    if (!hasPendingDepositOnDay) return;
+    const timer = setInterval(() => {
+      setDepositSweepTick((t) => t + 1);
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [hasPendingDepositOnDay]);
+
   // Auto-cancelar citas pendientes de anticipo que superaron los 30 minutos de tolerancia
   const autoCancellingIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!db || !effectiveReservations || effectiveReservations.length === 0) return;
+    if (!db || !effectiveReservations || effectiveReservations.length === 0 || !hasPendingDepositOnDay) return;
     const nowMs = Date.now();
 
     effectiveReservations.forEach((res) => {
@@ -788,19 +834,26 @@ export default function AgendaView() {
           });
       }
     });
-  }, [effectiveReservations, currentTime, db]);
+  }, [effectiveReservations, hasPendingDepositOnDay, depositSweepTick, db]);
 
   const handleSetToday = () => setDate(new Date());
   const handlePrevDay = () => setDate(d => subDays(d || new Date(), 1));
   const handleNextDay = () => setDate(d => dateFnsAddDays(d || new Date(), 1));
 
+  const mouseMoveRafRef = useRef<number | null>(null);
   const handleMouseMove = (e: MouseEvent<HTMLDivElement>, barberId: string) => {
     if (!canSee('crear_reservas') && !canSee('bloquear_horarios')) return;
 
     const gridEl = gridRefs.current[barberId];
     if (!gridEl) return;
+    const clientY = e.clientY;
+    if (mouseMoveRafRef.current !== null) {
+      cancelAnimationFrame(mouseMoveRafRef.current);
+    }
+    mouseMoveRafRef.current = requestAnimationFrame(() => {
+    mouseMoveRafRef.current = null;
     const rect = gridEl.getBoundingClientRect();
-    const y = e.clientY - rect.top;
+    const y = clientY - rect.top;
 
     const totalGridHeight = (timeSlots.length - 1) * ROW_HEIGHT;
     const minutesFromStart = (y / totalGridHeight) * (timeSlots.length - 1) * slotDurationMinutes;
@@ -895,6 +948,7 @@ export default function AgendaView() {
         }
       }
     }
+    });
   }
 
   const handleMouseLeave = () => {
@@ -1707,18 +1761,6 @@ export default function AgendaView() {
     return { top: `${top}px`, height: `${ROW_HEIGHT}px` };
   }
 
-  const currentTimeTop = useMemo(() => {
-    if (!currentTime || !date || !isToday(date) || startHour === undefined) return -1;
-    const totalMinutesNow = currentTime.getHours() * 60 + currentTime.getMinutes();
-    const totalMinutesStart = startHour * 60;
-    if (totalMinutesNow < totalMinutesStart || totalMinutesNow > endHour * 60) return -1;
-
-    const elapsedMinutes = totalMinutesNow - totalMinutesStart;
-    const pixelsPerMinute = ROW_HEIGHT / slotDurationMinutes;
-    return elapsedMinutes * pixelsPerMinute;
-  }, [currentTime, date, startHour, endHour, slotDurationMinutes]);
-
-
   const formatHour = (hour: number) => {
     const h = Math.floor(hour);
     const m = Math.round((hour % 1) * 60);
@@ -2138,8 +2180,8 @@ export default function AgendaView() {
                           <span className="text-sm">Reserva desde la App por el cliente</span>
                         </div>
                         <div className="flex items-center gap-2">
-                          <img src="/janet-avatar.png" alt="Janet" className="w-5 h-5 rounded-full object-cover ring-1 ring-blue-500 flex-shrink-0" />
-                          <span className="text-sm">Reserva agendada por Janet (Chat App)</span>
+                          <img src="/janet-avatar-sm.webp" alt="Janeth" className="w-5 h-5 rounded-full object-cover ring-1 ring-blue-500 flex-shrink-0" />
+                          <span className="text-sm">Reserva agendada por Janeth (Chat App)</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <Lock className="w-5 h-5 text-muted-foreground flex-shrink-0" />
@@ -2324,7 +2366,12 @@ export default function AgendaView() {
                           <div key={index} style={{ height: `${ROW_HEIGHT}px` }} className="bg-white border-b" />
                         ))}
                       </div>
-                      {currentTimeTop > -1 && <div className="absolute w-full h-0.5 bg-red-500 z-20" style={{ top: `${currentTimeTop}px` }}></div>}
+                      <CurrentTimeLine
+                        date={date}
+                        startHour={startHour}
+                        endHour={endHour}
+                        slotDurationMinutes={slotDurationMinutes}
+                      />
 
                       {nonWorkingSegments.map((seg, i) => {
                         const minutesFromStart = (seg.start - startHour) * 60;
@@ -2576,10 +2623,10 @@ export default function AgendaView() {
                                                   </span>
                                                 )}
                                                 {isJanet && (
-                                                  <span title="Agendado por Janet desde el Chat de la App" className="shrink-0 flex items-center">
+                                                  <span title="Agendado por Janeth desde el Chat de la App" className="shrink-0 flex items-center">
                                                     <img
-                                                      src="/janet-avatar.png"
-                                                      alt="Janet"
+                                                      src="/janet-avatar-sm.webp"
+                                                      alt="Janeth"
                                                       className="w-4 h-4 rounded-full object-cover ring-1 ring-blue-500 shrink-0"
                                                     />
                                                   </span>
@@ -2678,7 +2725,7 @@ export default function AgendaView() {
                                             )}
                                             {isJanet && (
                                               <Badge variant="secondary" className="text-[10px] h-5 px-1.5 text-blue-500 border-blue-500/30 bg-blue-500/10">
-                                                <img src="/janet-avatar.png" alt="Janet" className="w-3.5 h-3.5 rounded-full object-cover mr-1" /> Janet
+                                                <img src="/janet-avatar-sm.webp" alt="Janeth" className="w-3.5 h-3.5 rounded-full object-cover mr-1" /> Janeth
                                               </Badge>
                                             )}
                                           </>
@@ -2788,7 +2835,10 @@ export default function AgendaView() {
         <ClientDetailModal
           client={selectedClientForModal}
           isOpen={isClientDetailModalOpen}
-          onOpenChange={setIsClientDetailModalOpen}
+          onOpenChange={(open) => {
+            setIsClientDetailModalOpen(open);
+            if (!open) setSelectedClientForModal(null);
+          }}
           onClientUpdated={(updatedClient) => {
             setSelectedClientForModal(updatedClient);
           }}
@@ -2805,12 +2855,14 @@ export default function AgendaView() {
         />
       )}
 
-      <CancelReservationModal
-        isOpen={!!reservationToCancel}
-        onOpenChange={() => setReservationToCancel(null)}
-        reservation={reservationToCancel}
-        onConfirm={handleCancelReservation}
-      />
+      {!!reservationToCancel && (
+        <CancelReservationModal
+          isOpen={!!reservationToCancel}
+          onOpenChange={() => setReservationToCancel(null)}
+          reservation={reservationToCancel}
+          onConfirm={handleCancelReservation}
+        />
+      )}
 
       {
         blockToDelete && (
@@ -2845,7 +2897,7 @@ export default function AgendaView() {
           initialData={enableScheduleInitialData}
         />
       )}
-      {!isStaff && (
+      {!isStaff && isQuickConsultOpen && (
         <QuickConsultModal
           isOpen={isQuickConsultOpen}
           onClose={() => setIsQuickConsultOpen(false)}
@@ -2859,10 +2911,12 @@ export default function AgendaView() {
           localSchedule={selectedLocal?.schedule}
         />
       )}
-      <BookingRulesCheatSheetModal
-        isOpen={isBookingRulesModalOpen}
-        onClose={() => setIsBookingRulesModalOpen(false)}
-      />
+      {isBookingRulesModalOpen && (
+        <BookingRulesCheatSheetModal
+          isOpen={isBookingRulesModalOpen}
+          onClose={() => setIsBookingRulesModalOpen(false)}
+        />
+      )}
     </TooltipProvider >
   );
 }

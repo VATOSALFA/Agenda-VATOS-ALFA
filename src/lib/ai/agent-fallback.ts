@@ -4,6 +4,7 @@ import { format } from 'date-fns';
 import { getAvailableSlots } from '@/lib/actions/booking';
 import { matchBarberName, formatTime12h, getBarberServiceDuration, getMexicoDateInfo } from '@/lib/ai/agent-utils';
 import { cancelarCitaTool, confirmarCitaClienteTool, consultarCitasClienteTool } from './agent-tools';
+import { consultarUbicacionTool } from './agent-catalog-tools';
 import { consultarPaseAlfaYPromocionesTool } from './agent-loyalty-knowledge';
 import { parseClientCustomDuration } from '@/lib/client-notes-helper';
 
@@ -194,7 +195,20 @@ export async function executeFallbackLogic({
 
   // CASO 0: Pregunta por ubicación / dirección / cómo llegar
   if (isAskingLocation) {
-    return '¡Con gusto! Estamos ubicados en Av. Cerro Sombrerete 1001, Col. Cipreses, Querétaro, Qro. (sobre Av. Cerro Sombrerete). Abrimos de lunes a sábado de 10:00 AM a 9:00 PM y domingos de 10:00 AM a 8:00 PM. Contamos con estacionamiento al frente. ¿Te gustaría agendar una cita para visitarnos? 💈';
+    try {
+      const locInfo: any = await consultarUbicacionTool({});
+      const sucursales: any[] = Array.isArray(locInfo?.sucursales) && locInfo.sucursales.length > 0
+        ? locInfo.sucursales
+        : [locInfo];
+      const textList = sucursales
+        .filter(Boolean)
+        .map((s) => `• ${s.nombre}: ${s.direccion} (${s.horarios})${s.mapsGoogle ? ` — ${s.mapsGoogle}` : ''}`)
+        .join('\n');
+      if (textList) {
+        return `¡Con gusto! Te comparto nuestra(s) ubicación(es) oficial(es):\n\n${textList}\n\n¿Te gustaría agendar una cita para visitarnos? 💈`;
+      }
+    } catch (_) {}
+    return '¡Con gusto! Puedes consultar nuestras sucursales activas, ubicaciones y horarios dentro de la App Móvil o en https://vatosalfa.com. ¿Te gustaría agendar una cita para visitarnos? 💈';
   }
 
   // CASO 0.5: Pregunta sobre agendar varios servicios al mismo tiempo (ej: corte + barba express)

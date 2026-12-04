@@ -324,7 +324,8 @@ export async function crearPreferenciaMercadoPagoChat({
       external_reference: reservationId,
       statement_descriptor: 'VATOS ALFA',
       expires: true,
-      date_of_expiration: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+      expiration_date_from: new Date().toISOString(),
+      expiration_date_to: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
       payment_methods: {
         installments: 1,
         excluded_payment_types: [{ id: 'ticket' }],

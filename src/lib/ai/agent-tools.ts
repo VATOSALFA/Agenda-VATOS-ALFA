@@ -26,8 +26,11 @@ import {
   calcularAnticipoParaServicios,
   crearPreferenciaMercadoPagoChat,
 } from '@/lib/ai/agent-payments';
+import { getBarberScheduleForDay, calculateBarberFreeSlots } from '@/lib/ai/barber-schedule-helper';
+import { resolveActiveBranchLocation } from '@/lib/branch-location-helper';
 import { evaluateCancellationPolicy } from '@/lib/booking-rules';
 import { cancelReservationWithWalletPolicyServer } from '@/lib/services/reservation-cancellation-server';
+import { executeWalletReservationPaymentServer } from '@/lib/services/wallet-reservation-payment';
 import {
   consultarPaseAlfaYPromocionesTool,
   computeClientLoyaltySummary,
@@ -393,7 +396,7 @@ export const consultarDisponibilidadTool = ai.defineTool(
           `${horariosPorTurno}\n\n` +
           `★ BARBEROS DISPONIBLES ESTE DÍA:\n` +
           `${desglosePrimerDia}\n\n` +
-          `INSTRUCCIÓN OBLIGATORIA PARA EL ASISTENTE (JANET): Si el cliente pregunta cuál es el primer horario disponible ("el primero disponible"), indica con exactitud que es a las ${primerHorarioDisponible}. Si pregunta qué barberos trabajan ese día, menciónalos en orden cronológico indicando a qué hora inicia cada uno. Si pide los horarios disponibles de un barbero o del día, presenta SIEMPRE los horarios organizados limpiamente por turnos (☀️ Mañana, 🌤️ Tarde, 🌙 Noche) con saltos de línea claros y viñetas como arriba. ESTÁ PROHIBIDO redactar los horarios en un solo párrafo corrido con comas. No desgloses días posteriores (${diasConDisponibilidad.slice(1).join(', ') || 'ninguno más'}) a menos que el cliente pida otra fecha.\n\n` +
+          `INSTRUCCIÓN OBLIGATORIA PARA EL ASISTENTE (JANETH): Si el cliente pregunta cuál es el primer horario disponible ("el primero disponible"), indica con exactitud que es a las ${primerHorarioDisponible}. Si pregunta qué barberos trabajan ese día, menciónalos en orden cronológico indicando a qué hora inicia cada uno. Si pide los horarios disponibles de un barbero o del día, presenta SIEMPRE los horarios organizados limpiamente por turnos (☀️ Mañana, 🌤️ Tarde, 🌙 Noche) con saltos de línea claros y viñetas como arriba. ESTÁ PROHIBIDO redactar los horarios en un solo párrafo corrido con comas. No desgloses días posteriores (${diasConDisponibilidad.slice(1).join(', ') || 'ninguno más'}) a menos que el cliente pida otra fecha.\n\n` +
           `Referencia de días posteriores (solo por si el cliente pide otra fecha):\n` +
           results
             .map((r) => {
@@ -806,7 +809,7 @@ export const crearCitaTool = ai.defineTool(
       const extraNotes = [
         notas ? notas : '',
         productsSummary ? `Productos apartados: ${productsSummary}` : '',
-        anticipoCalc.requiereAnticipo ? `Requiere anticipo: $${anticipoCalc.montoAnticipo}` : 'Agendado por Asistente Virtual Janet',
+        anticipoCalc.requiereAnticipo ? `Requiere anticipo: $${anticipoCalc.montoAnticipo}` : 'Agendado por Asistente Virtual Janeth',
       ].filter(Boolean).join(' | ');
 
       const resolvedEmail = (correoCliente || chatContext?.clientEmail || '').trim().toLowerCase();
@@ -890,6 +893,7 @@ export const crearCitaTool = ai.defineTool(
             {
               origen: 'chatbot',
               canal_reserva: 'chatbot_janet',
+              ...(chatContext?.conversationId ? { conversation_id: chatContext.conversationId } : {}),
               whatsappConfirmationSent: true,
               confirmationSentViaApp: true,
             },
@@ -1012,6 +1016,10 @@ export const crearCitaTool = ai.defineTool(
         friendlyFecha = friendlyFecha.charAt(0).toUpperCase() + friendlyFecha.slice(1);
       } catch (_) {}
 
+      const branchLoc = await resolveActiveBranchLocation(
+        db,
+        (res as any).localId || (res as any).local_id || undefined
+      );
       const serviciosConfirmados = finalServName + (productosTexto ? ` (+ ${resolvedProducts.map((p) => p.nombre).join(', ')})` : '');
       const mensajeConfirmacionFormateado = templateConfirmacion
         .replace(/{nombre}/g, firstName || 'Cliente')
@@ -1019,7 +1027,7 @@ export const crearCitaTool = ai.defineTool(
         .replace(/{fecha}/g, friendlyFecha)
         .replace(/{hora}/g, time12h)
         .replace(/{profesional}/g, finalBarberName)
-        .replace(/{ubicacion}/g, 'VATOS ALFA Barber Shop (Av. Cerro Sombrerete 1001)');
+        .replace(/{ubicacion}/g, `${branchLoc.name} (${branchLoc.address})`);
 
       return {
         exito: true,
@@ -1311,8 +1319,8 @@ export const cancelarCitaTool = ai.defineTool(
       const outcome = await cancelReservationWithWalletPolicyServer({
         db,
         reservationId: doc.id,
-        reason: motivo || 'Cancelada por cliente via Asistente Virtual Janet',
-        actorLabel: 'Cliente (vía Asistente Virtual Janet)',
+        reason: motivo || 'Cancelada por cliente vía Asistente Virtual Janeth',
+        actorLabel: 'Cliente (vía Asistente Virtual Janeth)',
       });
 
       if (outcome.refundedAmount > 0) {
@@ -1378,7 +1386,7 @@ export const confirmarCitaClienteTool = ai.defineTool(
           etiqueta_recordatorio: 'confirmada',
           whatsappConfirmationSent: true,
           updated_at: now,
-          notas: (current.notas ? current.notas + ' | ' : '') + 'Confirmada por cliente vía Asistente Virtual Janet',
+          notas: (current.notas ? current.notas + ' | ' : '') + 'Confirmada por cliente vía Asistente Virtual Janeth',
         });
       });
 
@@ -1585,6 +1593,58 @@ export const reagendarCitaTool = ai.defineTool(
       const end = minutes(targetHora) + duration;
       const endTime = `${Math.floor(end / 60).toString().padStart(2, '0')}:${(end % 60).toString().padStart(2, '0')}`;
 
+      // Validar jornada del barbero, descansos, bloqueos y días libres antes de reagendar
+      const profSnap = await db.collection('profesionales').doc(finalProf).get();
+      if (!profSnap.exists) {
+        throw new Error('No se encontró al barbero seleccionado en la agenda.');
+      }
+      const barberSchedule = await getBarberScheduleForDay({
+        db,
+        barber: { id: profSnap.id, ...profSnap.data() },
+        dateStr: targetFecha,
+        localId: data.local_id || data.localId,
+      });
+      const scheduleWithoutSelf = {
+        ...barberSchedule,
+        activeReservations: barberSchedule.activeReservations.filter((r: any) => r.id !== targetCitaId),
+      };
+      const targetStartM = minutes(targetHora);
+      const targetEndM = targetStartM + duration;
+
+      const fitsOpenWindow = (() => {
+        const windows: Array<{ startM: number; endM: number }> = [];
+        if (scheduleWithoutSelf.isWorkingDay && scheduleWithoutSelf.workingHours) {
+          windows.push({
+            startM: minutes(scheduleWithoutSelf.workingHours.start),
+            endM: minutes(scheduleWithoutSelf.workingHours.end),
+          });
+        }
+        for (const av of scheduleWithoutSelf.specialAvailableHours || []) {
+          windows.push({
+            startM: minutes(av.hora_inicio),
+            endM: minutes(av.hora_fin),
+          });
+        }
+        return windows.some((w) => targetStartM >= w.startM && targetEndM <= w.endM);
+      })();
+
+      const collidesWithBreak = scheduleWithoutSelf.scheduleBreaks.some(
+        (b: any) => targetStartM < minutes(b.end) && targetEndM > minutes(b.start)
+      );
+      const collidesWithBlock = scheduleWithoutSelf.existingBlocks.some(
+        (b: any) => b.type !== 'available' && targetStartM < minutes(b.hora_fin) && targetEndM > minutes(b.hora_inicio)
+      );
+
+      if (!fitsOpenWindow || collidesWithBreak || collidesWithBlock) {
+        const freeSlots = calculateBarberFreeSlots(scheduleWithoutSelf, duration);
+        const sugText = freeSlots.length > 0
+          ? ` Horarios disponibles reales ese día con ${barberSchedule.displayName}: ${freeSlots.map((s) => formatTime12h(s)).join(', ')}.`
+          : ` ${barberSchedule.statusDescription}`;
+        throw new Error(
+          `El horario ${formatTime12h(targetHora)} del ${targetFecha} no está disponible en la agenda laboral de ${barberSchedule.displayName} para ${duration} min.${sugText}`
+        );
+      }
+
       let requiresNewDeposit = false;
 
       await db.runTransaction(async transaction => {
@@ -1663,7 +1723,7 @@ export const reagendarCitaTool = ai.defineTool(
           updated_at: new Date(),
           notas:
             (current.notas || '') +
-            ` | Modificada (${updatedServiceName}, ${targetFecha} ${targetHora}-${endTime}) por Asistente Virtual Janet`,
+            ` | Modificada (${updatedServiceName}, ${targetFecha} ${targetHora}-${endTime}) por Asistente Virtual Janeth`,
         };
 
         transaction.update(ref, updatePayload);
@@ -1728,9 +1788,22 @@ export const solicitarRecepcionTool = ai.defineTool(
       const closeMinutes = (day === 0 ? 20 : 21) * 60;
       const isOpen = currentMinutes >= openMinutes && currentMinutes < closeMinutes;
 
-      const mensaje = isOpen
-        ? 'He avisado a nuestro equipo de recepción. En breve una persona de recepción continuará la conversación contigo.'
-        : 'He dejado la notificación a nuestro equipo de recepción. Nuestro horario de atención en sucursal es de lunes a sábado de 10:00 am a 9:00 pm y domingos de 10:00 am a 8:00 pm, por lo que te responderán en cuanto iniciemos labores. Puedes dejar cualquier duda o mensaje por aquí.';
+      const localesSnap = await db.collection('locales').get();
+      const activeLocales = localesSnap.docs.filter((d) => d.data()?.active !== false);
+      const onlyAutomatedBranches =
+        activeLocales.length > 0 &&
+        activeLocales.every((d) => {
+          const ld = d.data() || {};
+          return ld.modalidad_sucursal === 'sin_recepcionista' || ld.tiene_recepcion === false;
+        });
+
+      const mensaje = onlyAutomatedBranches
+        ? isOpen
+          ? 'He escalado tu conversación con nuestro equipo central de soporte y gerencia. En breve una persona continuará atendiéndote por aquí (recuerda que en sucursal puedes hacer tu check-in directo con el QR de tu App).'
+          : 'He dejado registrada tu solicitud para nuestro equipo central de soporte y gerencia. Nuestro horario de atención es de lunes a sábado de 10:00 am a 9:00 pm y domingos de 10:00 am a 8:00 pm; te responderán en cuanto iniciemos labores.'
+        : isOpen
+          ? 'He avisado a nuestro equipo de recepción y atención al cliente. En breve una persona continuará la conversación contigo.'
+          : 'He dejado la notificación a nuestro equipo de recepción. Nuestro horario de atención en sucursal es de lunes a sábado de 10:00 am a 9:00 pm y domingos de 10:00 am a 8:00 pm, por lo que te responderán en cuanto iniciemos labores. Puedes dejar cualquier duda o mensaje por aquí.';
 
       return {
         exito: true,
@@ -1886,6 +1959,151 @@ export const generarEnlacePagoCitaTool = ai.defineTool(
   }
 );
 
+export const pagarAnticipoConSaldoTool = ai.defineTool(
+  {
+    name: 'pagar_anticipo_con_saldo',
+    description:
+      'Paga directamente el anticipo o el total completo (100%) de una cita existente del cliente usando su Saldo Pase Alfa (monedero). Úsala EXCLUSIVAMENTE cuando el cliente esté en la App Móvil autenticada y confirme expresamente que quiere pagar su cita con su Saldo Pase Alfa.',
+    inputSchema: z.object({
+      citaId: z
+        .string()
+        .optional()
+        .describe('ID de la cita a pagar (opcional si el cliente tiene una sola cita próxima pendiente de pago).'),
+      modalidad: z
+        .enum(['anticipo', 'total'])
+        .optional()
+        .describe('"anticipo" para cubrir el anticipo requerido, o "total" para liquidar el 100% del servicio.'),
+    }),
+    outputSchema: z.object({
+      exito: z.boolean(),
+      citaId: z.string().optional(),
+      montoDescontado: z.number().optional(),
+      nuevoSaldo: z.number().optional(),
+      saldoPendienteSucursal: z.number().optional(),
+      estadoCita: z.string().optional(),
+      mensaje: z.string(),
+    }),
+  },
+  async ({ citaId, modalidad }) => {
+    try {
+      const ctx = chatContextStorage.getStore();
+      if (!ctx || ctx.channel !== 'app' || !ctx.verifiedUid) {
+        return {
+          exito: false,
+          mensaje:
+            'El pago directo con Saldo Pase Alfa desde el chat está disponible únicamente desde tu sesión iniciada en la App Móvil VATOS ALFA.',
+        };
+      }
+
+      if (ctx.simulation) {
+        return {
+          exito: false,
+          mensaje: 'No se realizan cargos reales al Saldo Pase Alfa en modo simulador.',
+        };
+      }
+
+      const db = getDb();
+      let resolvedClientId = String(ctx.clientId || '').trim();
+      if (!resolvedClientId || resolvedClientId === 'guest') {
+        const byAuthUid = await db.collection('clientes').where('authUid', '==', ctx.verifiedUid).limit(1).get();
+        if (!byAuthUid.empty) {
+          resolvedClientId = byAuthUid.docs[0].id;
+        } else {
+          const byUid = await db.collection('clientes').where('uid', '==', ctx.verifiedUid).limit(1).get();
+          if (!byUid.empty) {
+            resolvedClientId = byUid.docs[0].id;
+          } else if (ctx.clientPhone) {
+            const clean = ctx.clientPhone.replace(/\D/g, '').slice(-10);
+            const byPhone = await db.collection('clientes').where('telefono', '==', clean).limit(1).get();
+            if (!byPhone.empty) resolvedClientId = byPhone.docs[0].id;
+          }
+        }
+      }
+
+      if (!resolvedClientId) {
+        return {
+          exito: false,
+          mensaje: 'No encontré tu expediente vinculado para aplicar tu Saldo Pase Alfa.',
+        };
+      }
+
+      let targetCitaId = String(citaId || '').trim();
+      if (!targetCitaId) {
+        const resDocs = await getClientReservations(ctx.clientPhone || '');
+        const pendingRes = resDocs
+          .map((d) => ({ id: d.id, ...(d.data() as Record<string, any>) }))
+          .filter((r) => isUpcomingReservation(r))
+          .sort((a, b) => (hasPendingDeposit(a) ? -1 : 1) - (hasPendingDeposit(b) ? -1 : 1));
+        if (pendingRes.length === 0) {
+          return {
+            exito: false,
+            mensaje: 'No tienes citas próximas pendientes de pago para aplicar tu Saldo Pase Alfa.',
+          };
+        }
+        targetCitaId = String(pendingRes[0].id || '');
+      }
+
+      const mode = modalidad === 'total' ? 'full' : 'deposit';
+      const result = await executeWalletReservationPaymentServer({
+        db,
+        clientId: resolvedClientId,
+        reservationIds: [targetCitaId],
+        mode,
+        allowPartial: false,
+        verifiedToken: {
+          uid: ctx.verifiedUid,
+          email: ctx.verifiedEmail,
+        },
+      });
+
+      const paidInfo = result.paidReservations[0];
+      if (!paidInfo || result.totalDeducted <= 0) {
+        return {
+          exito: false,
+          citaId: targetCitaId,
+          nuevoSaldo: result.newBalance,
+          mensaje: 'Tu cita ya tenía cubierto ese monto o no requería cargo adicional.',
+        };
+      }
+
+      return {
+        exito: true,
+        citaId: targetCitaId,
+        montoDescontado: result.totalDeducted,
+        nuevoSaldo: result.newBalance,
+        saldoPendienteSucursal: paidInfo.saldoPendiente,
+        estadoCita: paidInfo.estado,
+        mensaje: `Pago realizado con Saldo Pase Alfa: se descontaron $${result.totalDeducted.toFixed(2)} MXN. Tu nuevo saldo es $${result.newBalance.toFixed(2)} MXN. Tu cita quedó ${paidInfo.estado} (saldo pendiente en sucursal: $${paidInfo.saldoPendiente.toFixed(2)} MXN).`,
+      };
+    } catch (e: any) {
+      const msg = String(e?.message || '');
+      if (msg.startsWith('INSUFFICIENT_WALLET:')) {
+        const [, avail, reqAmt] = msg.split(':');
+        return {
+          exito: false,
+          mensaje: `Tu Saldo Pase Alfa disponible ($${avail} MXN) es menor al monto requerido ($${reqAmt} MXN). Puedes recargar saldo en Pase Alfa o solicitar el enlace de Mercado Pago.`,
+        };
+      }
+      if (msg === 'WALLET_DISABLED' || msg === 'APP_NOT_LINKED') {
+        return {
+          exito: false,
+          mensaje: 'El Saldo Pase Alfa no está habilitado para esta cuenta o sucursal en este momento.',
+        };
+      }
+      if (msg === 'PRODUCTS_NOT_ALLOWED_FOR_WALLET') {
+        return {
+          exito: false,
+          mensaje: 'El Saldo Pase Alfa aplica únicamente a servicios (no a productos).',
+        };
+      }
+      return {
+        exito: false,
+        mensaje: 'No fue posible procesar el pago con Saldo Pase Alfa. Intenta desde la pantalla de tu cita o solicita apoyo.',
+      };
+    }
+  }
+);
+
 export function getAgentTools({ userPickingSlot }: { userPickingSlot?: boolean } = {}) {
   return [
     verificarORegistrarClienteTool,
@@ -1895,6 +2113,7 @@ export function getAgentTools({ userPickingSlot }: { userPickingSlot?: boolean }
     consultarDisponibilidadTool,
     ...(userPickingSlot ? [] : [crearCitaTool]),
     generarEnlacePagoCitaTool,
+    pagarAnticipoConSaldoTool,
     agregarProductoACitaTool,
     reagendarCitaTool,
     consultarCitasClienteTool,

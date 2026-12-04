@@ -5,6 +5,7 @@ import { format, startOfDay, endOfDay, parseISO } from "date-fns";
 import { es } from "date-fns/locale";
 import { where, Timestamp } from "firebase/firestore";
 import { useFirestoreQuery } from "@/hooks/use-firestore";
+import { useClientsByIds } from "@/lib/client-lookup";
 import type { Sale, Product, Profesional, ProductPresentation, SaleItem, Client, User, AggregatedProductSale, AggregatedSellerSale } from "@/lib/types";
 
 export interface ProductSalesFilters {
@@ -25,8 +26,9 @@ export function useProductSalesData(activeFilters: ProductSalesFilters, queryKey
     const { data: products, loading: productsLoading } = useFirestoreQuery<Product>('productos');
     const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales');
     const { data: presentations, loading: presentationsLoading } = useFirestoreQuery<ProductPresentation>('formatos_productos');
-    const { data: clients, loading: clientsLoading } = useFirestoreQuery<Client>('clientes');
     const { data: users, loading: usersLoading } = useFirestoreQuery<User>('usuarios');
+    const productClientIds = useMemo(() => (sales || []).map(s => s.cliente_id), [sales]);
+    const { clients, loading: clientsLoading } = useClientsByIds(productClientIds);
 
     const loading = salesLoading || productsLoading || professionalsLoading || presentationsLoading || clientsLoading || usersLoading;
 

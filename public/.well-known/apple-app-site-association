@@ -1,0 +1,23 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appIDs": ["TEAMID.com.vatosalfa.app"],
+        "components": [
+          { "/": "/reservar", "comment": "Reserva rápida en App VATOS ALFA" },
+          { "/": "/reservar/*", "comment": "Flujo directo de reserva" },
+          { "/": "/cita/*", "comment": "Acciones rápidas de cita" },
+          { "/": "/reserva/*", "comment": "Detalle o confirmación de cita" },
+          { "/": "/pase-alfa", "comment": "Pase Alfa Club" },
+          { "/": "/promociones", "comment": "Promociones activas" },
+          { "/": "/promociones/*", "comment": "Promoción específica" },
+          { "/": "/app/*", "comment": "Rutas nativas universales" }
+        ]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": ["TEAMID.com.vatosalfa.app"]
+  }
+}

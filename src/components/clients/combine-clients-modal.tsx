@@ -37,9 +37,8 @@ export function CombineClientsModal({ isOpen, onOpenChange, onClientsCombined }:
     const { toast } = useToast();
 
     const { data: clients, loading } = useFirestoreQuery<Client>(
-        'clientes',
-        isOpen ? 'active' : 'inactive',
-        !isOpen ? where('numero_cliente', '==', 'NO_EXISTE_9999') : undefined
+        isOpen ? 'clientes' : null,
+        isOpen ? 'active' : 'inactive'
     );
 
     const duplicateGroups = useMemo(() => {

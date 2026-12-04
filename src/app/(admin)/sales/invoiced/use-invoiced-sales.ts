@@ -24,6 +24,7 @@ export function getSaleActualRevenue(sale: Sale): number {
     const propina = Number(sale.propina) || 0;
     const anticipo = Number((sale as any).anticipoPagado ?? (sale as any).anticipo_pagado ?? 0);
     const alfaDiscount = Number((sale as any).descuento_alfacoins || 0);
+    const walletPaid = Math.max(0, Number((sale as any).pago_monedero ?? sale.detalle_pago_combinado?.monedero ?? 0));
 
     if (sale.pago_estado === 'deposit_paid') {
         const rawPaid = Number(sale.monto_pagado_real) || 0;
@@ -34,14 +35,16 @@ export function getSaleActualRevenue(sale: Sale): number {
     }
 
     if (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < saleTotal) {
-        const rawPaid = Number(sale.monto_pagado_real) || 0;
-        if (anticipo > 0 && propina > 0) {
-            const expectedRemainder = Math.max(0, saleTotal - anticipo - alfaDiscount);
-            if (rawPaid > expectedRemainder + 0.01 && Math.abs(rawPaid - (expectedRemainder + propina)) < 0.05) {
-                return expectedRemainder;
-            }
+        let rawPaid = Number(sale.monto_pagado_real) || 0;
+        const expectedRemainder = Math.max(0, saleTotal - anticipo - alfaDiscount - walletPaid);
+        if (propina > 0 && rawPaid > expectedRemainder + 0.01 && Math.abs(rawPaid - (expectedRemainder + propina)) < 0.05) {
+            rawPaid = expectedRemainder;
         }
-        return rawPaid;
+        return rawPaid + walletPaid;
+    }
+
+    if (walletPaid > 0 && sale.monto_pagado_real !== undefined) {
+        return (Number(sale.monto_pagado_real) || 0) + walletPaid;
     }
 
     return saleTotal;
@@ -130,8 +133,12 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
     // 3. Filter in Memory (Local & Payment Method) + Sort
     const filteredSales = useMemo(() => {
         const filtered = salesDataFromHook.filter(sale => {
-            // Excluir intentos inconclusos de terminal en estado Pendiente
-            if (sale.pago_estado === 'Pendiente' || (sale.pago_estado as string) === 'pendiente') {
+            // Excluir intentos inconclusos de terminal en estado Pendiente y ventas canceladas
+            if (
+                sale.pago_estado === 'Pendiente' ||
+                (sale.pago_estado as string) === 'pendiente' ||
+                (sale as any).estado_venta === 'cancelada'
+            ) {
                 return false;
             }
             const localMatch = activeFilters.local === 'todos' || sale.local_id === activeFilters.local;
@@ -231,6 +238,9 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
             const actualRevenue = getSaleActualRevenue(sale);
             if (actualRevenue <= 0) return acc;
 
+            const walletAmount = Math.max(0, Number((sale as any).pago_monedero ?? sale.detalle_pago_combinado?.monedero ?? 0));
+            const nonWalletRevenue = Math.max(0, actualRevenue - walletAmount);
+
             if (sale.metodo_pago === 'combinado') {
                 const combinedEfectivo = sale.detalle_pago_combinado?.efectivo || 0;
                 const combinedTarjeta = sale.detalle_pago_combinado?.tarjeta || 0;
@@ -238,10 +248,10 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
                 const combinedOnline = sale.detalle_pago_combinado?.pagos_en_linea || 0;
                 const combinedSum = combinedEfectivo + combinedTarjeta + combinedTransferencia + combinedOnline;
 
-                if (combinedSum > 0 && Math.abs(combinedSum - actualRevenue) > 0.01) {
+                if (combinedSum > 0 && Math.abs(combinedSum - nonWalletRevenue) > 0.01) {
                     const propinaVal = Number(sale.propina) || 0;
                     const pMetodo = (sale as any).propina_metodo;
-                    if (propinaVal > 0 && pMetodo && Math.abs(combinedSum - (actualRevenue + propinaVal)) < 0.05) {
+                    if (propinaVal > 0 && pMetodo && Math.abs(combinedSum - (nonWalletRevenue + propinaVal)) < 0.05) {
                         let adjE = combinedEfectivo;
                         let adjT = combinedTarjeta;
                         let adjTr = combinedTransferencia;
@@ -256,7 +266,7 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
                         acc['Transferencia'] = (acc['Transferencia'] || 0) + adjTr;
                         if (adjO > 0) acc['Pagos en Línea'] = (acc['Pagos en Línea'] || 0) + adjO;
                     } else {
-                        const factor = actualRevenue / combinedSum;
+                        const factor = nonWalletRevenue / combinedSum;
                         acc['Efectivo'] = (acc['Efectivo'] || 0) + (combinedEfectivo * factor);
                         acc['Terminal Point'] = (acc['Terminal Point'] || 0) + (combinedTarjeta * factor);
                         acc['Transferencia'] = (acc['Transferencia'] || 0) + (combinedTransferencia * factor);
@@ -272,14 +282,19 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
                         acc['Pagos en Línea'] = (acc['Pagos en Línea'] || 0) + combinedOnline;
                     }
                 }
+                if (walletAmount > 0) {
+                    acc['Saldo Pase Alfa'] = (acc['Saldo Pase Alfa'] || 0) + walletAmount;
+                }
             } else {
-                let method = sale.metodo_pago;
-                let amount = actualRevenue;
+                const method = sale.metodo_pago;
+                const amount = actualRevenue;
 
                 // Map payment methods into standard buckets
                 let bucket = 'Efectivo';
                 const lower = (method || '').toLowerCase().trim();
-                if (lower === 'tarjeta' || lower === 'terminal' || lower === 'terminal_point' || lower === 'terminal point') {
+                if (lower === 'monedero' || lower === 'saldo_pase_alfa' || lower === 'saldo pase alfa') {
+                    bucket = 'Saldo Pase Alfa';
+                } else if (lower === 'tarjeta' || lower === 'terminal' || lower === 'terminal_point' || lower === 'terminal point') {
                     bucket = 'Terminal Point';
                 } else if (lower === 'transferencia' || lower === 'spei') {
                     bucket = 'Transferencia';
@@ -291,7 +306,12 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
                     bucket = lower ? (lower.charAt(0).toUpperCase() + lower.slice(1)) : 'Otro';
                 }
 
-                acc[bucket] = (acc[bucket] || 0) + amount;
+                if (walletAmount > 0 && bucket !== 'Saldo Pase Alfa') {
+                    acc[bucket] = (acc[bucket] || 0) + nonWalletRevenue;
+                    acc['Saldo Pase Alfa'] = (acc['Saldo Pase Alfa'] || 0) + walletAmount;
+                } else {
+                    acc[bucket] = (acc[bucket] || 0) + amount;
+                }
             }
             return acc;
         }, {} as Record<string, number>);

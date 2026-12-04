@@ -5,6 +5,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { normalizePhoneForLookup } from '@/lib/phone-utils';
 import { checkRateLimit, getRequestIp } from '@/lib/server-auth';
 import { calculateTopupBonusCoins, getClientWalletBalance } from '@/lib/wallet-config';
+import { dispatchClientPushNotification } from '@/lib/services/push-notifications';
 
 async function getCandidateTokens(db: any): Promise<string[]> {
     const tokens = new Set<string>();
@@ -24,6 +25,7 @@ async function getCandidateTokens(db: any): Promise<string[]> {
         process.env.MP_WEB_ACCESS_TOKEN,
         process.env.MERCADO_PAGO_ACCESS_TOKEN,
         process.env.MP_ACCESS_TOKEN,
+        process.env.MP_TERMINAL_ACCESS_TOKEN,
     ];
     for (const tok of envCandidates) {
         if (tok && tok.trim().length > 10) {
@@ -132,8 +134,8 @@ async function processApprovedPayment(
     const paid = Number(transaction_amount || 0);
     const paidAtDate = paymentInfo.date_approved ? new Date(paymentInfo.date_approved) : new Date();
 
-    // Pre-parse booking_json and resolve client + professional names outside the transaction
-    const bookingJson = paymentInfo.metadata?.booking_json || body?.data?.metadata?.booking_json;
+    // SECURITY: Leer booking_json exclusivamente de la metadata autoritativa de Mercado Pago (jamás del body HTTP no firmado)
+    const bookingJson = paymentInfo.metadata?.booking_json;
     let parsedBookingsArray: any[] = [];
     let resolvedClient = {
         clientId: 'unknown',
@@ -199,6 +201,7 @@ async function processApprovedPayment(
         : null;
 
     let txOutcome: string = 'processed';
+    let postCommitTopupPush: { clientId: string; paid: number; bonusCoins: number } | null = null;
 
     await db.runTransaction(async (t: any) => {
         // ============================================================
@@ -206,8 +209,7 @@ async function processApprovedPayment(
         // ============================================================
         const isOnlineTopup = Boolean(
             String(external_reference || '').startsWith('topup_') ||
-            paymentInfo?.metadata?.payment_purpose === 'recarga_monedero' ||
-            body?.data?.metadata?.payment_purpose === 'recarga_monedero'
+            paymentInfo?.metadata?.payment_purpose === 'recarga_monedero'
         );
         const recargaRef = isOnlineTopup
             ? db.collection('recargas_monedero').doc(external_reference)
@@ -252,7 +254,6 @@ async function processApprovedPayment(
             const targetCid = String(
                 recData.cliente_id ||
                 paymentInfo?.metadata?.client_id ||
-                body?.data?.metadata?.client_id ||
                 ''
             ).trim();
             if (targetCid) {
@@ -265,11 +266,49 @@ async function processApprovedPayment(
         let linkedReservaDoc: any = null;
         let saleClientRef: any = null;
         let saleClientDoc: any = null;
+        let siblingSalesSnap: any = null;
+        let sameDayCancelCheckSnap: any = null;
+        let latePayClientRef: any = null;
+        let latePayClientDoc: any = null;
+
+        let groupSiblingDocs: { id: string; ref: any; doc: any }[] = [];
+        if (!isOnlineTopup && reservaDoc.exists) {
+            const rData = reservaDoc.data() || {};
+            const isAutoExpiredCancelled =
+                rData.estado === 'Cancelado' &&
+                Boolean(rData.cancelada_automaticamente || /tiempo|tolerancia|expir/i.test(String(rData.motivo_cancelacion || '')));
+            if (isAutoExpiredCancelled && rData.fecha) {
+                sameDayCancelCheckSnap = await t.get(db.collection('reservas').where('fecha', '==', rData.fecha));
+                if (rData.cliente_id) {
+                    latePayClientRef = db.collection('clientes').doc(String(rData.cliente_id));
+                    latePayClientDoc = await t.get(latePayClientRef);
+                }
+            }
+            const gIds: string[] = Array.isArray(rData.grupo_reservas_ids)
+                ? Array.from(new Set(rData.grupo_reservas_ids.map((id: any) => String(id || '').trim()).filter((id: string) => id && id !== external_reference)))
+                : [];
+            if (gIds.length > 0) {
+                const snaps = await Promise.all(
+                    gIds.map(async (gid) => {
+                        const ref = db.collection('reservas').doc(gid);
+                        const dSnap = await t.get(ref);
+                        return { id: gid, ref, doc: dSnap };
+                    })
+                );
+                groupSiblingDocs = snaps.filter((s) => s.doc.exists);
+            }
+        }
+
         if (!reservaDoc.exists && saleDoc.exists) {
             const sData = saleDoc.data() || {};
             if (sData?.reservationId) {
                 linkedReservaRef = db.collection('reservas').doc(sData.reservationId);
                 linkedReservaDoc = await t.get(linkedReservaRef);
+                if (sData?.tipo_venta !== 'extra_estacion') {
+                    siblingSalesSnap = await t.get(
+                        db.collection('ventas').where('reservationId', '==', sData.reservationId)
+                    );
+                }
             }
             const hasWalletInvolvement =
                 sData?.tipo_venta === 'recarga_monedero' ||
@@ -334,15 +373,11 @@ async function processApprovedPayment(
                 'default'
             );
 
-            // Verificar bono promocional contra el monto realmente pagado
-            const expectedAmount = Number(recData.monto || 0);
+            // SECURITY: Recalcular SIEMPRE el bono promocional en servidor contra configuracion/pase_alfa
             const rawCfg = paseAlfaCfgDoc && paseAlfaCfgDoc.exists
                 ? paseAlfaCfgDoc.data()?.saldo_pase_alfa_config
                 : null;
-            const bonusCoins =
-                expectedAmount > 0 && Math.abs(expectedAmount - paid) < 1
-                    ? Math.max(0, Math.floor(Number(recData.bono_alfa_coins || 0)))
-                    : calculateTopupBonusCoins(paid, rawCfg).bonusCoins;
+            const bonusCoins = calculateTopupBonusCoins(paid, rawCfg).bonusCoins;
 
             const prevBalance = getClientWalletBalance(cData);
             const newBalance = Math.round((prevBalance + paid) * 100) / 100;
@@ -495,6 +530,7 @@ async function processApprovedPayment(
                 { merge: true }
             );
 
+            postCommitTopupPush = { clientId: targetClientId, paid, bonusCoins };
             console.log(`[Next.js] Wallet top-up ${external_reference} accredited ($${paid} MXN, +${bonusCoins} coins) to client ${targetClientId}.`);
             return;
         }
@@ -611,10 +647,89 @@ async function processApprovedPayment(
         // CASE A: Reservation Exists Directly Under external_reference
         if (reservaDoc.exists) {
             const data = reservaDoc.data() || {};
+            const isAutoExpiredCancelled =
+                data.estado === 'Cancelado' &&
+                Boolean(data.cancelada_automaticamente || /tiempo|tolerancia|expir/i.test(String(data.motivo_cancelacion || '')));
+
+            if (isAutoExpiredCancelled && sameDayCancelCheckSnap && !sameDayCancelCheckSnap.empty) {
+                const proId = data.barbero_id || data.profesionalId;
+                const rStart = String(data.hora_inicio || data.time || '');
+                const rEnd = String(data.hora_fin || data.endTime || '');
+                const slotOccupiedByOther = sameDayCancelCheckSnap.docs.some((otherDoc: any) => {
+                    if (otherDoc.id === reservaDoc.id) return false;
+                    const o = otherDoc.data() || {};
+                    if (/cancelad|no asiste/i.test(String(o.estado || ''))) return false;
+                    const sameBarber =
+                        o.barbero_id === proId ||
+                        o.profesionalId === proId ||
+                        (Array.isArray(o.items) && o.items.some((it: any) => it?.barbero_id === proId));
+                    const oStart = String(o.hora_inicio || o.time || '');
+                    const oEnd = String(o.hora_fin || o.endTime || '');
+                    return sameBarber && rStart && rEnd && oStart && oEnd && rStart < oEnd && rEnd > oStart;
+                });
+
+                if (slotOccupiedByOther) {
+                    if (latePayClientRef && latePayClientDoc && latePayClientDoc.exists && paid > 0) {
+                        const lc = latePayClientDoc.data() || {};
+                        const prevBal = getClientWalletBalance(lc);
+                        const nextBal = Math.round((prevBal + paid) * 100) / 100;
+                        t.update(latePayClientRef, {
+                            saldo_monedero: nextBal,
+                            saldoMonedero: nextBal,
+                            saldo_pase_alfa: nextBal,
+                        });
+                        const movLateRef = db.collection('movimientos_monedero').doc(`mov_late_${external_reference}`);
+                        t.set(movLateRef, {
+                            id: `mov_late_${external_reference}`,
+                            cliente_id: latePayClientDoc.id,
+                            cliente_nombre: [lc.nombre, lc.apellido].filter(Boolean).join(' ').trim() || data.cliente_nombre || 'Cliente',
+                            tipo: 'abono_pago_tardio_conflicto',
+                            es_abono: true,
+                            monto: paid,
+                            saldo_anterior: prevBal,
+                            saldo_nuevo: nextBal,
+                            metodo_pago: 'mercadopago',
+                            referencia_id: external_reference,
+                            local_id: data.local_id || 'default',
+                            concepto: `Abono automático a Saldo Pase Alfa por pago recibido fuera de tolerancia (${data.fecha} ${rStart}, horario ya ocupado)`,
+                            creado_por_id: 'system_webhook',
+                            creado_por_nombre: 'Webhook Mercado Pago',
+                            fecha: paidAtDate,
+                        });
+                    }
+                    t.update(reservaRef, {
+                        cancelada_pago_tardio_conflicto: true,
+                        mercado_pago_id: String(paymentInfo.id),
+                        pago_tardio_acreditado_a_monedero: Boolean(latePayClientDoc?.exists),
+                        updatedAt: paidAtDate,
+                    });
+                    const alertRef = db.collection('audit_logs').doc();
+                    t.set(alertRef, {
+                        action: 'PAGO_TARDIO_CITA_EXPIRADA_CONFLICTO',
+                        details: `Pago MP #${paymentInfo.id} ($${paid} MXN) recibido para cita expirada ${external_reference} (${data.fecha} ${rStart}), pero el horario ya fue ocupado. Monto abonado al Saldo Pase Alfa del cliente para evitar sobreventa.`,
+                        severity: 'warning',
+                        entityId: external_reference,
+                        timestamp: paidAtDate,
+                    });
+                    return;
+                }
+            }
+
             const itemsSum = Array.isArray(data.items)
                 ? data.items.reduce((acc: number, it: any) => acc + (Number(it.precio || it.price || 0) * (Number(it.cantidad) || 1)), 0)
                 : 0;
-            const total = Number(data.totalAmount || data.precio || data.total || itemsSum || 0);
+            const singleTotal = Number(data.totalAmount || data.precio || data.total || itemsSum || 0);
+            const hasGroupSiblings = groupSiblingDocs.length > 0;
+            const siblingsTotalSum = groupSiblingDocs.reduce((acc, s) => {
+                const sd = s.doc.data() || {};
+                const sItemsSum = Array.isArray(sd.items)
+                    ? sd.items.reduce((a: number, it: any) => a + (Number(it.precio || it.price || 0) * (Number(it.cantidad) || 1)), 0)
+                    : 0;
+                return acc + Number(sd.totalAmount || sd.precio || sd.total || sItemsSum || 0);
+            }, 0);
+            const total = hasGroupSiblings
+                ? Math.max(Number(data.total_grupo || 0), singleTotal + siblingsTotalSum)
+                : singleTotal;
             const realTotal = total > 0 ? total : paid;
             const prevWalletPaid = Math.max(0, Number(data.pagado_con_monedero || 0));
             const prevPaid = (data.mercado_pago_id && String(data.mercado_pago_id) === String(paymentInfo.id))
@@ -622,22 +737,40 @@ async function processApprovedPayment(
                 : Number(data.anticipo_pagado || data.anticipoPagado || 0);
             const totalPaidNow = Math.round((prevPaid + paid) * 100) / 100;
             const freshOnlinePaid = Math.max(0, Math.round((totalPaidNow - prevWalletPaid) * 100) / 100);
-            const expectedDeposit = Number(data.anticipo_esperado || 0);
+            const expectedDeposit = hasGroupSiblings
+                ? Number(data.monto_anticipo_grupo || data.anticipo_esperado || 0)
+                : Number(data.anticipo_esperado || 0);
             const meetsDeposit = expectedDeposit <= 0 || totalPaidNow + 1 >= expectedDeposit;
             const newPaymentStatus = meetsDeposit
                 ? determinePaymentStatus(realTotal, totalPaidNow)
                 : 'partial_payment';
             const saldoPendiente = newPaymentStatus === 'Pagado' ? 0 : Math.max(0, Math.round((realTotal - totalPaidNow) * 100) / 100);
 
+            const primarySharePaid = hasGroupSiblings && realTotal > 0
+                ? Math.min(singleTotal, Math.round((totalPaidNow * (singleTotal / realTotal)) * 100) / 100)
+                : totalPaidNow;
+            const primarySaldo = newPaymentStatus === 'Pagado'
+                ? 0
+                : Math.max(0, Math.round((singleTotal - primarySharePaid) * 100) / 100);
+            const primaryOnlineShare = hasGroupSiblings
+                ? Math.max(0, Math.round((primarySharePaid - prevWalletPaid) * 100) / 100)
+                : freshOnlinePaid;
+
             // Ensure Spanish Agenda fields exist even if document was previously created with English keys
-            const backfillFields = buildAgendaReservationFields(data, external_reference, realTotal, totalPaidNow, saldoPendiente);
+            const backfillFields = buildAgendaReservationFields(
+                data,
+                external_reference,
+                hasGroupSiblings ? singleTotal : realTotal,
+                primarySharePaid,
+                hasGroupSiblings ? primarySaldo : saldoPendiente
+            );
             const targetDepositSaleRef = depSaleDoc?.exists && depSaleRef ? depSaleRef : saleRef;
             const targetDepositSaleExists = Boolean(depSaleDoc?.exists || saleDoc.exists);
             const targetDepositSaleData = (depSaleDoc?.exists ? depSaleDoc.data() : saleDoc.data()) || {};
 
             t.update(reservaRef, {
                 ...backfillFields,
-                monto_pagado_real: freshOnlinePaid,
+                monto_pagado_real: primaryOnlineShare,
                 ...(prevWalletPaid > 0 ? {
                     pagado_con_monedero: prevWalletPaid,
                     metodo_pago_anticipo: 'combinado',
@@ -650,6 +783,39 @@ async function processApprovedPayment(
                     : (meetsDeposit ? 'Confirmado' : 'Pendiente de pago'),
                 updatedAt: paidAtDate,
             });
+
+            // Sincronizar también todas las citas hermanas de grupos "Por Separado"
+            if (hasGroupSiblings) {
+                for (const sib of groupSiblingDocs) {
+                    const sd = sib.doc.data() || {};
+                    const sibItemsSum = Array.isArray(sd.items)
+                        ? sd.items.reduce((a: number, it: any) => a + (Number(it.precio || it.price || 0) * (Number(it.cantidad) || 1)), 0)
+                        : 0;
+                    const sibTotal = Number(sd.totalAmount || sd.precio || sd.total || sibItemsSum || 0);
+                    const sibWallet = Math.max(0, Number(sd.pagado_con_monedero || 0));
+                    const sibSharePaid = newPaymentStatus === 'Pagado'
+                        ? sibTotal
+                        : (realTotal > 0 ? Math.min(sibTotal, Math.round((totalPaidNow * (sibTotal / realTotal)) * 100) / 100) : 0);
+                    const sibOnline = Math.max(0, Math.round((sibSharePaid - sibWallet) * 100) / 100);
+                    const sibSaldo = newPaymentStatus === 'Pagado' ? 0 : Math.max(0, Math.round((sibTotal - sibSharePaid) * 100) / 100);
+                    t.update(sib.ref, {
+                        pago_estado: newPaymentStatus,
+                        estado: (sd.estado === 'Asiste' || sd.estado === 'Completado')
+                            ? sd.estado
+                            : (meetsDeposit ? 'Confirmado' : 'Pendiente de pago'),
+                        anticipo_pagado: sibSharePaid,
+                        anticipoPagado: sibSharePaid,
+                        monto_anticipo: sibSharePaid,
+                        monto_pagado: sibSharePaid,
+                        monto_pagado_real: sibOnline,
+                        saldo_pendiente: sibSaldo,
+                        deposit_payment_id: String(paymentInfo.id),
+                        mercado_pago_id: String(paymentInfo.id),
+                        deposit_paid_at: paidAtDate,
+                        updatedAt: paidAtDate,
+                    });
+                }
+            }
 
             if (!targetDepositSaleExists) {
                 t.set(targetDepositSaleRef, {
@@ -1118,8 +1284,30 @@ async function processApprovedPayment(
                 fecha_pago: paidAtDate,
             });
 
+            // Absorber anticipo previo si esta venta liquida en Terminal Point el saldo completo de la cita
+            if (!isDepositSale && isFullPay && ventaData.tipo_venta !== 'extra_estacion' && siblingSalesSnap && !siblingSalesSnap.empty) {
+                for (const sDoc of siblingSalesSnap.docs) {
+                    if (sDoc.id === external_reference) continue;
+                    const sData = sDoc.data() || {};
+                    const isSiblingDeposit = Boolean(
+                        sData.tipo_venta === 'anticipo' ||
+                        sDoc.id.startsWith('deposit_') ||
+                        sData.pago_estado === 'deposit_paid'
+                    );
+                    if (isSiblingDeposit && !sData.absorbed_in_sale_id) {
+                        t.update(sDoc.ref, {
+                            saldo_pendiente: 0,
+                            status: 'completed',
+                            absorbed_in_sale_id: external_reference,
+                        });
+                    }
+                }
+            }
+
             if (linkedReservaRef && linkedReservaDoc && linkedReservaDoc.exists) {
                 const existingResData = linkedReservaDoc.data() || {};
+                const isExtraEstacionSale = ventaData.tipo_venta === 'extra_estacion';
+                const isKioscoCheckinSale = ventaData.origen_cobro === 'kiosco' || ventaData.origen === 'kiosco';
                 if (isDepositSale) {
                     t.update(linkedReservaRef, {
                         pago_estado: isFullPay ? 'Pagado' : 'deposit_paid',
@@ -1135,10 +1323,13 @@ async function processApprovedPayment(
                         mercado_pago_id: String(paymentInfo.id),
                         deposit_paid_at: paidAtDate,
                     });
-                } else {
+                } else if (!isExtraEstacionSale) {
+                    const nextEstado = isKioscoCheckinSale
+                        ? ((existingResData.estado === 'Asiste' || existingResData.estado === 'Completado' || existingResData.estado === 'En atención') ? existingResData.estado : 'En espera')
+                        : (isFullPay ? 'Asiste' : ((existingResData.estado === 'Asiste' || existingResData.estado === 'Completado') ? existingResData.estado : 'Confirmado'));
                     t.update(linkedReservaRef, {
                         pago_estado: isFullPay ? 'Pagado' : 'deposit_paid',
-                        estado: isFullPay ? 'Asiste' : ((existingResData.estado === 'Asiste' || existingResData.estado === 'Completado') ? existingResData.estado : 'Confirmado'),
+                        estado: nextEstado,
                         saldo_pendiente: saldoPendiente,
                         monto_pagado: isFullPay ? montoOriginal : (anticipoPrevio + montoVentaSinPropina),
                         monto_pagado_real: isFullPay ? montoOriginal : (anticipoPrevio + montoVentaSinPropina),
@@ -1154,11 +1345,43 @@ async function processApprovedPayment(
             return 'already_processed';
         }
 
-        // Si la reserva provino del chatbot, notificar automáticamente en el chat del cliente
+        if (postCommitTopupPush) {
+            const topupInfo = postCommitTopupPush as { clientId: string; paid: number; bonusCoins: number };
+            await dispatchClientPushNotification({
+                db,
+                clientId: topupInfo.clientId,
+                title: 'Saldo Pase Alfa Acreditado',
+                body: topupInfo.bonusCoins > 0
+                    ? `Se abonaron $${topupInfo.paid.toFixed(2)} MXN a tu Saldo Pase Alfa y +${topupInfo.bonusCoins} Alfa Coins de bono.`
+                    : `Se abonaron $${topupInfo.paid.toFixed(2)} MXN a tu Saldo Pase Alfa. ¡Ya puedes usarlo en tus citas!`,
+                type: 'wallet',
+                action: 'view_wallet',
+                url: 'vatosalfa://pase-alfa',
+                saleId: external_reference,
+                dedupeKey: `mp_topup_${external_reference}`,
+            });
+            return;
+        }
+
+        // Si la reserva provino del chatbot, notificar automáticamente en el chat del cliente y enviar Push a App Móvil
     try {
         const resDoc = await db.collection('reservas').doc(external_reference).get();
         if (resDoc.exists) {
             const resData = resDoc.data()!;
+            const timeStr = resData.hora_inicio ? ` a las ${resData.hora_inicio}` : '';
+
+            await dispatchClientPushNotification({
+                db,
+                clientId: resData.cliente_id || null,
+                phone: resData.cliente_telefono || null,
+                title: 'Pago Confirmado • VATOS ALFA',
+                body: `Recibimos tu pago de $${paid.toFixed(2)} MXN vía Mercado Pago. Tu cita para el ${resData.fecha || ''}${timeStr} quedó confirmada.`,
+                type: 'appointment',
+                action: 'view_appointment',
+                url: 'vatosalfa://citas',
+                reservationId: external_reference,
+                dedupeKey: `mp_res_confirm_${mpPaymentIdStr || external_reference}`,
+            });
             if ((resData.canal_reserva === 'chatbot' || resData.origen === 'chatbot') && (resData.cliente_telefono || resData.conversation_id)) {
                 let targetConv: any = null;
                 if (resData.conversation_id) {

@@ -31,6 +31,8 @@ import type {
 } from '@/lib/types';
 import { formatMoney } from '@/lib/utils';
 import { isClientWithApp } from '@/lib/client-app-helper';
+import { verifyBenefitSignatureServer } from '@/lib/actions/benefit-verification';
+import { getAuth } from 'firebase/auth';
 import {
   DEFAULT_COINS_CONFIG,
   DEFAULT_CUMPLEANOS_CONFIG,
@@ -238,6 +240,45 @@ export async function sendJanethAppNotification(params: {
         },
       })
     );
+
+    // Notificación push real en segundo plano (sin bloquear UI de Kiosco/Estación)
+    if (typeof window !== 'undefined' && client?.id && (client as any).notificaciones_activas_app !== false) {
+      const pushTitle =
+        actionType === 'chair_called'
+          ? 'Tu turno está listo en VATOS ALFA'
+          : actionType === 'kiosco_checkin'
+            ? 'Check-in registrado en VATOS ALFA'
+            : 'Aviso de VATOS ALFA';
+      const pushType = actionType === 'chair_called' ? 'turn_ready' : 'appointment';
+      const pushUrl = reservationId ? 'vatosalfa://citas' : 'vatosalfa://chat';
+
+      Promise.resolve()
+        .then(async () => {
+          const authUser = getAuth(db.app).currentUser;
+          const token = authUser ? await authUser.getIdToken().catch(() => null) : null;
+          if (!token) return;
+          await fetch('/api/push/send', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              clientId: client.id,
+              phone: cleanPhone || client.telefono || undefined,
+              title: pushTitle,
+              body: message.slice(0, 240),
+              type: pushType,
+              action: actionType === 'chair_called' ? 'view_appointment' : 'open_chat',
+              url: pushUrl,
+              reservationId: reservationId || undefined,
+              saleId: saleId || undefined,
+              dedupeKey: `smart_${actionType}_${msgRef.id}`,
+            }),
+          }).catch(() => {});
+        })
+        .catch(() => {});
+    }
   } catch (err) {
     console.warn('No se pudo enviar mensaje automático al chat de Janeth en la App:', err);
   }
@@ -480,12 +521,29 @@ export async function resolveClientFromQrOrInput(params: {
     } else if (cleanUpper.startsWith('VA:T:')) {
       phoneToSearch = clean.slice(5).replace(/\D/g, '').slice(-10);
     } else if (clean.startsWith('VA:B:')) {
-      isAppQrVerified = true;
       const parts = clean.split(':');
       const bId = parts[2] || 'beneficio_alfa';
       clientIdToSearch = (parts[3] || '').trim();
       detectedFolio = (parts[4] || '').trim().toUpperCase();
       const bSig = (parts[5] || '').trim();
+      if (bSig && clientIdToSearch && detectedFolio) {
+        const yearNow = new Date().getFullYear();
+        const sigValid = await verifyBenefitSignatureServer(
+          clientIdToSearch,
+          detectedFolio,
+          bId,
+          yearNow,
+          bSig,
+          'beneficio_alfa'
+        ).catch(() => false);
+        if (!sigValid) {
+          return {
+            client: null,
+            error: 'La firma criptográfica del código QR no es válida. Pide al cliente refrescar su App.',
+          };
+        }
+        isAppQrVerified = true;
+      }
       if (bId && bId !== 'saldo_pase_alfa' && bId !== 'pase_alfa') {
         detectedBenefit = {
           folio: detectedFolio || `VA-BNF-${Date.now().toString().slice(-6)}`,
@@ -552,6 +610,35 @@ export async function resolveClientFromQrOrInput(params: {
           }
         }
         if (cData.clienteId && cData.signature) {
+          const folioYear = cData.creadoEn?.toDate
+            ? cData.creadoEn.toDate().getFullYear()
+            : new Date().getFullYear();
+          const expectedBenefitId = String(
+            cData.benefitId ||
+              (detectedFolio.startsWith('VA-PASE-')
+                ? 'pase_alfa'
+                : detectedFolio.startsWith('VA-CORTE-')
+                  ? 'decimo_corte'
+                  : detectedFolio.startsWith('VA-CUMPLE-')
+                    ? 'regalo_cumpleanos'
+                    : 'beneficio_alfa')
+          );
+          const isSigValid = await verifyBenefitSignatureServer(
+            String(cData.clienteId),
+            detectedFolio,
+            expectedBenefitId,
+            folioYear,
+            String(cData.signature),
+            detectedFolio.startsWith('VA-PASE-') ? 'pase_alfa' : 'beneficio_alfa'
+          ).catch(() => false);
+
+          if (!isSigValid) {
+            return {
+              client: null,
+              error: `La firma del folio ${detectedFolio} no es válida. Solicita un nuevo código desde la App.`,
+            };
+          }
+
           isAppQrVerified = true;
           clientIdToSearch = clientIdToSearch || String(cData.clienteId);
           const bId = String(cData.benefitId || '');
@@ -2328,7 +2415,9 @@ export async function createSmartSaleRecord(params: {
           }
         : {}),
       tarifa_corte_aplicada: currentHaircutPrice,
-      total: Math.max(0, Math.round((netSubtotal - cleanPointsDiscount) * 100) / 100),
+      // Ecuación invariante unificada con POS (new-sale-sheet.tsx) y webhooks:
+      // total = netSubtotal (subtotal - descuentos por ítem, SIN restar descuento_alfacoins aquí para evitar doble resta en webhooks/stats)
+      total: Math.max(0, Math.round(netSubtotal * 100) / 100),
       monto_pagado_real: netAmountCharged,
       anticipoPagado: isComplementaryExtraSale ? 0 : Number(anticipoPagado || 0),
       saldo_pendiente: 0,

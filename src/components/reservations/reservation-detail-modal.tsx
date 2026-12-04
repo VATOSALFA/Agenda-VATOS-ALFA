@@ -344,7 +344,7 @@ export function ReservationDetailModal({
     const JanetAvatarIcon = ({ className }: { className?: string }) => (
       <img
         src="/janet-avatar.png"
-        alt="Janet"
+        alt="Janeth"
         className={cn("rounded-full object-cover ring-1 ring-blue-500 shrink-0", className)}
       />
     );
@@ -358,14 +358,14 @@ export function ReservationDetailModal({
     ) {
       return {
         type: 'chatbot',
-        label: 'Janet (Chat App)',
-        badgeTitle: 'Janet (Chat App)',
+        label: 'Janeth (Chat App)',
+        badgeTitle: 'Janeth (Chat App)',
         icon: JanetAvatarIcon,
         accentColor: 'text-blue-600 dark:text-blue-400',
         badgeClass: 'border-blue-500/40 bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300',
         cardBg: 'bg-blue-50/40 dark:bg-blue-950/15 border-blue-200/60 dark:border-blue-800/40',
-        creator: 'Janet (Agente Inteligente)',
-        description: 'Cita agendada de forma automática por la agente inteligente Janet a través del chat de la aplicación.',
+        creator: 'Janeth (Agente Inteligente)',
+        description: 'Cita agendada de forma automática por la agente inteligente Janeth a través del chat de la aplicación.',
       };
     }
 

@@ -30,16 +30,13 @@ export async function verifyBenefitSignatureServer(
   const normalizedSig = String(signature || '').trim().toUpperCase();
   if (!normalizedSig) return false;
 
+  // SECURITY: Validar únicamente contra el benefitId exacto (y su fallback explícito si se pasó)
+  // para impedir ataques de replay cruzado entre distintos beneficios.
   const candidates = Array.from(
     new Set(
       [
         benefitId,
         fallbackBenefitId,
-        'regalo_cumpleanos',
-        'decimo_corte',
-        'juntos_es_mejor',
-        'invita_amigo',
-        'beneficio_alfa',
       ].filter(Boolean)
     )
   ) as string[];

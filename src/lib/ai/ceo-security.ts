@@ -57,7 +57,7 @@ export async function verifyBranchManagerAccess(idToken: string): Promise<Verifi
     try {
       await db.collection('audit_logs').add({
         action: 'INTENTO_ACCESO_NO_AUTORIZADO_JANET_GERENCIA',
-        details: `Intento bloqueado de acceso a Janet Gerencia por UID: ${uid} (${email || 'sin correo'}) con rol: ${dbRole || 'desconocido'}.`,
+        details: `Intento bloqueado de acceso a Janeth Gerencia por UID: ${uid} (${email || 'sin correo'}) con rol: ${dbRole || 'desconocido'}.`,
         userId: uid,
         userName: userData?.nombre || userData?.displayName || email || 'Desconocido',
         userRole: dbRole || 'No autorizado',
@@ -66,7 +66,7 @@ export async function verifyBranchManagerAccess(idToken: string): Promise<Verifi
       });
     } catch (_) {}
 
-    throw new Error('ACCESO DENEGADO (403): Janet Gerencia es exclusiva para Administración de Sucursal.');
+    throw new Error('ACCESO DENEGADO (403): Janeth Gerencia es exclusiva para Administración de Sucursal.');
   }
 
   return {
@@ -117,7 +117,7 @@ export async function verifyGeneralAdminAccess(idToken: string): Promise<Verifie
     try {
       await db.collection('audit_logs').add({
         action: 'INTENTO_ACCESO_NO_AUTORIZADO_JANET_CEO',
-        details: `Intento bloqueado de acceso a Janet CEO por UID: ${uid} (${email || 'sin correo'}) con rol: ${dbRole || 'desconocido'}.`,
+        details: `Intento bloqueado de acceso a Janeth CEO por UID: ${uid} (${email || 'sin correo'}) con rol: ${dbRole || 'desconocido'}.`,
         userId: uid,
         userName: userData?.nombre || userData?.displayName || email || 'Desconocido',
         userRole: dbRole || 'No autorizado',
@@ -127,8 +127,8 @@ export async function verifyGeneralAdminAccess(idToken: string): Promise<Verifie
 
       await db.collection('ceo_alertas').add({
         tipo: 'seguridad_critica',
-        titulo: 'Intento de acceso bloqueado a Janet CEO',
-        descripcion: `El usuario ${userData?.nombre || email || uid} (${dbRole || 'Sin rol'}) intentó invocar a Janet CEO y fue bloqueado por el escudo criptográfico.`,
+        titulo: 'Intento de acceso bloqueado a Janeth CEO',
+        descripcion: `El usuario ${userData?.nombre || email || uid} (${dbRole || 'Sin rol'}) intentó invocar a Janeth CEO y fue bloqueado por el escudo criptográfico.`,
         leida: false,
         creado_en: FieldValue.serverTimestamp(),
       });
@@ -136,7 +136,7 @@ export async function verifyGeneralAdminAccess(idToken: string): Promise<Verifie
       // No interrumpir el rechazo por fallo de log
     }
 
-    throw new Error('ACCESO DENEGADO (403): Janet CEO es exclusiva para el Administrador General.');
+    throw new Error('ACCESO DENEGADO (403): Janeth CEO es exclusiva para el Administrador General.');
   }
 
   return {
@@ -300,7 +300,7 @@ export async function verifyMasterExecutivePin(uid: string, pinInput: string): P
             used: true,
             used_at: new Date().toISOString(),
             used_by: uid,
-            used_in_module: 'Janet CEO (Autorización Ejecutiva)',
+            used_in_module: 'Janeth CEO (Autorización Ejecutiva)',
           });
           return true;
         }

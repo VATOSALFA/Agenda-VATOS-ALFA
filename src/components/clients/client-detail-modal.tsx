@@ -84,16 +84,18 @@ const StatCard = ({ title, value, icon: Icon, description }: { title: string, va
 
 export function ClientDetailModal({ client, isOpen, onOpenChange, onNewReservation, onClientUpdated }: ClientDetailModalProps) {
   const { data: reservations, loading: reservationsLoading } = useFirestoreQuery<Reservation>(
-    'reservas',
-    isOpen ? where('cliente_id', '==', client.id) : undefined
+    isOpen && client?.id ? 'reservas' : null,
+    where('cliente_id', '==', client?.id || '__none__')
   );
 
   const { data: sales, loading: salesLoading } = useFirestoreQuery<Sale>(
-    'ventas',
-    isOpen ? where('cliente_id', '==', client.id) : undefined
+    isOpen && client?.id ? 'ventas' : null,
+    where('cliente_id', '==', client?.id || '__none__')
   );
 
-  const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales', isOpen);
+  const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>(
+    isOpen ? 'profesionales' : null
+  );
 
   const [liveClient, setLiveClient] = useState<Client>(client);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);

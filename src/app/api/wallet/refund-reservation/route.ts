@@ -97,16 +97,27 @@ export async function POST(req: NextRequest) {
     const isAnonSession = decodedToken.firebase?.sign_in_provider === 'anonymous';
 
     const isOwner =
+      !isAnonSession &&
       Boolean(clientId) &&
       (tokenUid === clientId ||
         (Boolean(clientData.authUid) && tokenUid === String(clientData.authUid)) ||
         (Boolean(tokenEmail) && Boolean(clientEmail) && tokenEmail === clientEmail) ||
-        (tokenPhone.length === 10 && tokenPhone === clientPhone) ||
-        isAnonSession);
+        (tokenPhone.length === 10 && tokenPhone === clientPhone));
 
     if (!isOwner) {
-      const staffSnap = await db.collection('users').doc(tokenUid).get();
-      if (!staffSnap.exists) {
+      const [usuarioSnap, profSnap] = await Promise.all([
+        db.collection('usuarios').doc(tokenUid).get(),
+        db.collection('profesionales').doc(tokenUid).get(),
+      ]);
+      const usuarioActive =
+        usuarioSnap.exists &&
+        usuarioSnap.data()?.status !== 'inactive' &&
+        usuarioSnap.data()?.activo !== false;
+      const profActive =
+        profSnap.exists &&
+        profSnap.data()?.active !== false &&
+        profSnap.data()?.deleted !== true;
+      if (!usuarioActive && !profActive) {
         return NextResponse.json({ error: 'No autorizado.' }, { status: 403, headers: CORS_HEADERS });
       }
     }

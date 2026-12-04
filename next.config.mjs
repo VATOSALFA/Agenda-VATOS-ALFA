@@ -20,11 +20,31 @@ const withPWA = withPWAInit({
   cacheOnFrontEndNav: false,
   aggressiveFrontEndNavCaching: false,
   reloadOnOnline: false,
-  publicExcludes: ['!janeth-fullscreen.mp4', '!**/*.mp4', '!**/*.gif', '!logo-vatos-wa.png', '!version.json', '!llms.txt', '!.well-known/**/*', '!noprecache/**/*'],
+  publicExcludes: [
+    '!janeth-fullscreen.mp4',
+    '!janet-avatar.png',
+    '!janet-avatar-sm.webp',
+    '!janeth-poster.jpg',
+    '!**/*.mp4',
+    '!**/*.gif',
+    '!logo-vatos-wa.png',
+    '!logo-vatos-wa.webp',
+    '!logo-header-blanco.png',
+    '!logo-vatos-alfa.webp',
+    '!services/**/*',
+    '!icon-512x512.png',
+    '!icon-maskable-512x512.png',
+    '!version.json',
+    '!llms.txt',
+    '!.well-known/**/*',
+    '!noprecache/**/*',
+  ],
   workboxOptions: {
     cleanupOutdatedCaches: true,
+    maximumFileSizeToCacheInBytes: 180 * 1024,
     exclude: [
-      /\/_next\/static\/.*(?<!\.p)\.woff2/,
+      /static\/media\/.*(?<!\.p)\.woff2$/,
+      /static\/chunks\/.*\.js$/,
       /\.map$/,
       /^manifest.*\.js$/,
       /\(admin\)/,
@@ -39,6 +59,17 @@ const withPWA = withPWAInit({
           url.searchParams.has('_rsc') ||
           url.pathname.startsWith('/_next/data/'),
         handler: 'NetworkOnly',
+      },
+      {
+        urlPattern: ({ url }) => url.pathname.startsWith('/_next/static/'),
+        handler: 'StaleWhileRevalidate',
+        options: {
+          cacheName: 'next-static-runtime',
+          expiration: {
+            maxEntries: 80,
+            maxAgeSeconds: 7 * 24 * 60 * 60,
+          },
+        },
       },
     ],
   },
@@ -63,6 +94,32 @@ const nextConfig = {
     ];
 
     return [
+      {
+        source: '/.well-known/apple-app-site-association',
+        headers: [
+          {
+            key: 'Content-Type',
+            value: 'application/json; charset=utf-8',
+          },
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=3600',
+          },
+        ],
+      },
+      {
+        source: '/.well-known/assetlinks.json',
+        headers: [
+          {
+            key: 'Content-Type',
+            value: 'application/json; charset=utf-8',
+          },
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=3600',
+          },
+        ],
+      },
       {
         source: '/:path*',
         headers: [

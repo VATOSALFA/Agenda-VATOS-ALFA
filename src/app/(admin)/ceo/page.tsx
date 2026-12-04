@@ -266,7 +266,7 @@ export default function JanetCeoPage() {
       toast({
         variant: 'destructive',
         title: 'Error de Seguridad o Conexión',
-        description: err?.message || 'No se pudo cargar la bóveda de Janet CEO.',
+        description: err?.message || 'No se pudo cargar la bóveda de Janeth CEO.',
       });
     } finally {
       setLoadingSnapshot(false);
@@ -460,7 +460,7 @@ export default function JanetCeoPage() {
     } catch (err: any) {
       toast({
         variant: 'destructive',
-        title: 'Error al consultar a Janet CEO',
+        title: 'Error al consultar a Janeth CEO',
         description: err?.message || 'Intenta nuevamente.',
       });
     } finally {
@@ -868,7 +868,7 @@ export default function JanetCeoPage() {
             <div className="flex items-center gap-2 flex-wrap">
               <Sparkles className="h-4 w-4 text-[#C5A880] shrink-0" />
               <h1 className="text-base sm:text-xl font-bold tracking-tight text-white">
-                JANET CEO — Dirección General & Inteligencia Financiera
+                JANETH CEO — Dirección General & Inteligencia Financiera
               </h1>
               <Badge className="bg-[#C5A880]/15 text-[#C5A880] border border-[#C5A880]/40 text-[10px] px-2 py-0 h-4 font-semibold">
                 Bóveda Exclusiva Dueño
@@ -1039,7 +1039,7 @@ export default function JanetCeoPage() {
                   type="button"
                   onClick={() => setIsAvatarModalOpen(true)}
                   className="relative w-10 h-10 rounded-full shrink-0 p-[1.5px] overflow-hidden flex items-center justify-center shadow-[0_0_12px_rgba(59,130,246,0.5)] cursor-pointer"
-                  title="Ver perfil de Janet CEO"
+                  title="Ver perfil de Janeth CEO"
                 >
                   <div
                     className="absolute w-[250%] h-[250%] -top-[75%] -left-[75%] animate-conic-laser pointer-events-none"
@@ -1063,7 +1063,7 @@ export default function JanetCeoPage() {
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="text-xs sm:text-sm font-bold text-white truncate">
-                      Janet CEO • Sala de Consejo Directivo
+                      Janeth CEO • Sala de Consejo Directivo
                     </span>
                     <span className="w-2 h-2 rounded-full bg-blue-400 shrink-0" />
                   </div>
@@ -1123,7 +1123,7 @@ export default function JanetCeoPage() {
                       Bienvenido a tu Dirección General, Alejandro
                     </h3>
                     <p className="text-xs text-muted-foreground leading-relaxed">
-                      Escribe o usa el micrófono para dictarle o enviarle notas de voz a Janet CEO sobre Estado de Resultados, simulaciones financieras, auditoría de movimientos sospechosos, quejas de clientes o estrategias.
+                      Escribe o usa el micrófono para dictarle o enviarle notas de voz a Janeth CEO sobre Estado de Resultados, simulaciones financieras, auditoría de movimientos sospechosos, quejas de clientes o estrategias.
                     </p>
                   </div>
                 </div>
@@ -1153,7 +1153,7 @@ export default function JanetCeoPage() {
                           >
                             <img
                               src="/janet-avatar.jpg"
-                              alt="Janet"
+                              alt="Janeth"
                               className="w-full h-full object-cover"
                             />
                           </button>
@@ -1171,7 +1171,7 @@ export default function JanetCeoPage() {
                             <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-border/40">
                               <span className="text-[11px] font-bold text-[#C5A880] flex items-center gap-1.5">
                                 <Sparkles className="h-3.5 w-3.5 text-[#C5A880]" />
-                                JANET CEO
+                                JANETH CEO
                               </span>
                               {msg.modelo && (
                                 <span className="text-[10px] text-muted-foreground">
@@ -1288,14 +1288,14 @@ export default function JanetCeoPage() {
                       <div className="w-7 h-7 rounded-full overflow-hidden border border-blue-500/50 shrink-0 bg-[#10172b]">
                         <img
                           src="/janet-avatar.jpg"
-                          alt="Janet"
+                          alt="Janeth"
                           className="w-full h-full object-cover"
                         />
                       </div>
                       <div className="rounded-2xl p-3 bg-muted/30 border border-border/60 text-xs text-muted-foreground flex items-center gap-2">
                         <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#C5A880]" />
                         <span>
-                          Janet CEO está coordinando a sus subagentes financieros y de auditoría...
+                          Janeth CEO está coordinando a sus subagentes financieros y de auditoría...
                         </span>
                       </div>
                     </div>
@@ -1407,7 +1407,7 @@ export default function JanetCeoPage() {
                           handleSendMessage();
                         }
                       }}
-                      placeholder="Escribe o usa el micrófono para hablar con Janet CEO..."
+                      placeholder="Escribe o usa el micrófono para hablar con Janeth CEO..."
                       className="w-full min-h-[40px] max-h-[140px] py-2.5 px-3.5 text-xs sm:text-sm rounded-xl resize-none overflow-y-auto leading-relaxed bg-muted/30 border border-border/70 focus:border-blue-500"
                       rows={1}
                     />
@@ -1491,7 +1491,7 @@ export default function JanetCeoPage() {
             <CardContent className="p-3 space-y-2.5">
               {pendingProposals.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  Cuando Janet CEO proponga un cambio en precios, promociones o comisiones, aparecerá aquí para tu autorización con PIN Maestro.
+                  Cuando Janeth CEO proponga un cambio en precios, promociones o comisiones, aparecerá aquí para tu autorización con PIN Maestro.
                 </p>
               ) : (
                 pendingProposals.map((prop: any) => (
@@ -1597,7 +1597,7 @@ export default function JanetCeoPage() {
               <div className="flex items-center justify-between">
                 <CardTitle className="text-xs font-bold flex items-center gap-1.5">
                   <Bookmark className="h-3.5 w-3.5 text-[#C5A880]" />
-                  Memoria Estratégica de Janet CEO
+                  Memoria Estratégica de Janeth CEO
                 </CardTitle>
                 <span className="text-[10px] text-muted-foreground font-sans">
                   {(snapshot?.memorias || []).length} activas
@@ -1607,7 +1607,7 @@ export default function JanetCeoPage() {
             <CardContent className="p-3 space-y-2 max-h-48 overflow-y-auto">
               {(snapshot?.memorias || []).length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  Pídele a Janet CEO que recuerde cualquier meta mensual o decisión administrativa y quedará guardada aquí.
+                  Pídele a Janeth CEO que recuerde cualquier meta mensual o decisión administrativa y quedará guardada aquí.
                 </p>
               ) : (
                 (snapshot?.memorias || []).map((m: any) => (
@@ -1793,7 +1793,7 @@ export default function JanetCeoPage() {
 
           <div className="p-4 sm:p-5 space-y-4 text-xs sm:text-sm">
             <p className="text-xs text-muted-foreground leading-relaxed">
-              Este PIN se cifra con SHA-256 en servidor y se solicita únicamente cuando autorizas a Janet CEO a modificar precios, comisiones o promociones. Tras 3 intentos fallidos, se bloquea automáticamente por 15 minutos.
+              Este PIN se cifra con SHA-256 en servidor y se solicita únicamente cuando autorizas a Janeth CEO a modificar precios, comisiones o promociones. Tras 3 intentos fallidos, se bloquea automáticamente por 15 minutos.
             </p>
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-foreground block">
@@ -1834,7 +1834,7 @@ export default function JanetCeoPage() {
         onOpenChange={setIsChatSettingsOpen}
         preferences={chatPreferences}
         onUpdatePreferences={handleUpdateChatPreferences}
-        assistantName="Janet CEO"
+        assistantName="Janeth CEO"
       />
 
       {/* MODAL DE CÁMARA EN VIVO */}
@@ -1860,7 +1860,7 @@ export default function JanetCeoPage() {
             {/* 1. Poster inicial idéntico al primer frame (cero parpadeos ni imágenes previas) */}
             <img
               src="/janeth-poster.jpg"
-              alt="Janet"
+              alt="Janeth"
               className="absolute inset-0 w-full h-full object-cover select-none pointer-events-none z-0"
             />
 
@@ -1884,7 +1884,7 @@ export default function JanetCeoPage() {
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <h4 className="text-xs sm:text-sm font-bold text-white tracking-wide leading-tight truncate">
-                      Janet CEO
+                      Janeth CEO
                     </h4>
                     <Sparkles className="h-3 w-3 text-sky-400 shrink-0" />
                   </div>
@@ -1937,7 +1937,7 @@ export default function JanetCeoPage() {
             {/* 4. Pie sutil de marca */}
             <div className="absolute bottom-4 left-4 right-4 z-20 text-center pointer-events-none">
               <span className="inline-block px-3 py-1 rounded-full bg-slate-950/70 backdrop-blur-md border border-slate-800/80 text-[10px] text-slate-300 font-medium">
-                Janet CEO • Sala de Consejo Directivo
+                Janeth CEO • Sala de Consejo Directivo
               </span>
             </div>
           </div>
@@ -1985,7 +1985,7 @@ export default function JanetCeoPage() {
         isOpen={isMicPermissionModalOpen}
         onOpenChange={setIsMicPermissionModalOpen}
         onPermissionGranted={() => startVoiceRecording()}
-        assistantName="Janet CEO"
+        assistantName="Janeth CEO"
       />
     </div>
   );

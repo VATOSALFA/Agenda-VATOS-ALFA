@@ -8,7 +8,7 @@ import { Loader2, TrendingUp, DollarSign, Download, Percent } from 'lucide-react
 import { AddDepositoModal } from '@/components/finanzas/add-deposito-modal';
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useFirestoreQuery } from '@/hooks/use-firestore';
+import { useFirestoreOnce } from '@/hooks/use-firestore';
 import type { Sale, Egreso, Profesional, Service, Product, User } from '@/lib/types';
 import { Timestamp, collection, query, getDocs, where } from 'firebase/firestore';
 import { db } from '@/lib/firebase-client';
@@ -82,22 +82,22 @@ export default function FinanzasResumenPage() {
     const yearStartTs = useMemo(() => Timestamp.fromDate(new Date(year, 0, 1, 0, 0, 0, 0)), [year]);
     const yearEndTs = useMemo(() => Timestamp.fromDate(new Date(year, 11, 31, 23, 59, 59, 999)), [year]);
 
-    const { data: sales, loading: salesLoading } = useFirestoreQuery<Sale>(
+    const { data: sales, loading: salesLoading } = useFirestoreOnce<Sale>(
         'ventas',
         `finanzas-ventas-${year}`,
         where('fecha_hora_venta', '>=', yearStartTs),
         where('fecha_hora_venta', '<=', yearEndTs)
     );
-    const { data: egresos, loading: egresosLoading } = useFirestoreQuery<Egreso>(
+    const { data: egresos, loading: egresosLoading } = useFirestoreOnce<Egreso>(
         'egresos',
         `finanzas-egresos-${year}`,
         where('fecha', '>=', yearStartTs),
         where('fecha', '<=', yearEndTs)
     );
-    const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales');
-    const { data: services, loading: servicesLoading } = useFirestoreQuery<Service>('servicios');
-    const { data: products, loading: productsLoading } = useFirestoreQuery<Product>('productos');
-    const { data: users, loading: usersLoading } = useFirestoreQuery<User>('usuarios');
+    const { data: professionals, loading: professionalsLoading } = useFirestoreOnce<Profesional>('profesionales');
+    const { data: services, loading: servicesLoading } = useFirestoreOnce<Service>('servicios');
+    const { data: products, loading: productsLoading } = useFirestoreOnce<Product>('productos');
+    const { data: users, loading: usersLoading } = useFirestoreOnce<User>('usuarios');
 
     // Cargar ajustes mensuales para el año seleccionado
     useEffect(() => {
@@ -183,11 +183,17 @@ export default function FinanzasResumenPage() {
 
             if (!monthlyData[monthName]) return;
 
+            // Omitir ventas de recarga prepagada (el ingreso operativo se devenga al consumirse el servicio/producto)
+            if ((sale as any).tipo_venta === 'recarga_monedero' || String(sale.id || '').startsWith('topup_')) return;
+
             const saleTotal = sale.total || 1;
-            const realPaid = (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < sale.total)
-                ? sale.monto_pagado_real
-                : (sale.total || 0);
-            const ratio = realPaid / saleTotal;
+            const walletCovered = Number((sale as any).pago_monedero || (sale as any).detalle_pago_combinado?.monedero || 0);
+            const depositCovered = Number((sale as any).anticipoPagado || (sale as any).anticipo_pagado || 0);
+            const effectivePaid =
+                sale.monto_pagado_real !== undefined
+                    ? Math.min(sale.total || 0, Number(sale.monto_pagado_real || 0) + walletCovered + depositCovered)
+                    : (sale.total || 0);
+            const ratio = saleTotal > 0 ? Math.min(1, effectivePaid / saleTotal) : 0;
 
             sale.items?.forEach(item => {
                 const itemSubtotal = item.subtotal || ((item.precio || 0) * item.cantidad) || 0;

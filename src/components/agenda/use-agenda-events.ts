@@ -9,14 +9,21 @@ export function useAgendaEvents(
     clients: Client[],
     professionals: Profesional[]
 ) {
+    const hasPendingDeposit = useMemo(
+        () => (reservations || []).some((r) => r?.estado === 'Pendiente de pago'),
+        [reservations]
+    );
+
     const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
     useEffect(() => {
+        if (!hasPendingDeposit) return;
+        setNowMs(Date.now());
         const timer = setInterval(() => {
             setNowMs(Date.now());
         }, 15000);
         return () => clearInterval(timer);
-    }, []);
+    }, [hasPendingDeposit]);
 
     const allEvents: AgendaEvent[] = useMemo(() => {
         if (!reservations || !timeBlocks || !clients || !professionals) return [];

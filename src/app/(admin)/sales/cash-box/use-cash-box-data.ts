@@ -193,7 +193,10 @@ export function useCashBoxData(activeFilters: CashBoxFilters, queryKey: number) 
     const salesWithClientData = useMemo(() => {
         if (salesLoading) return [];
         const validSales = sales.filter(
-            sale => sale.pago_estado !== 'Pendiente' && (sale.pago_estado as string) !== 'pendiente'
+            sale =>
+                sale.pago_estado !== 'Pendiente' &&
+                (sale.pago_estado as string) !== 'pendiente' &&
+                (sale as any).estado_venta !== 'cancelada'
         );
         const sortedSales = [...validSales].sort((a, b) => {
             const tA = a.fecha_hora_venta instanceof Timestamp ? a.fecha_hora_venta.toMillis() : 0;
@@ -230,12 +233,21 @@ export function useCashBoxData(activeFilters: CashBoxFilters, queryKey: number) 
             return sum;
         }
 
-        const depositPaidBeforeRange = (depositDate && fromDate && depositDate < fromDate && (sale.anticipoPagado || sale.monto_anticipo))
-            ? Number(sale.anticipoPagado || sale.monto_anticipo || 0)
+        const priorDeposit = Number(sale.anticipoPagado || sale.monto_anticipo || 0);
+        const depositPaidBeforeRange = (depositDate && fromDate && depositDate < fromDate && priorDeposit > 0)
+            ? priorDeposit
             : 0;
 
+        // Si monto_pagado_real < sale.total y existe deposit_sale_id (o monto_pagado_real ya refleja únicamente
+        // el saldo remanente tras restar el anticipo), NO volver a restar depositPaidBeforeRange.
+        const netAlreadyExcludesDeposit = Boolean((sale as any).deposit_sale_id) ||
+            (priorDeposit > 0 && sale.monto_pagado_real !== undefined &&
+                sale.monto_pagado_real <= (sale.total || 0) - priorDeposit + 0.05 + Number(sale.propina || 0));
+
         const amount = (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < sale.total)
-            ? Math.max(0, sale.monto_pagado_real - depositPaidBeforeRange)
+            ? (netAlreadyExcludesDeposit
+                ? Math.max(0, sale.monto_pagado_real)
+                : Math.max(0, sale.monto_pagado_real - depositPaidBeforeRange))
             : Math.max(0, (sale.total || 0) - depositPaidBeforeRange);
         return sum + amount;
     }, 0)), [salesWithClientData, dateRange]);

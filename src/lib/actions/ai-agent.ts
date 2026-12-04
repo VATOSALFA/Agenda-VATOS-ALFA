@@ -2,7 +2,7 @@
 
 import { ai } from '@/ai/genkit';
 import { FieldValue } from 'firebase-admin/firestore';
-import { getDb } from '@/lib/firebase-server';
+import { getAuth, getDb } from '@/lib/firebase-server';
 import { parseClientCustomDuration } from '@/lib/client-notes-helper';
 import { chatContextStorage, type ChatExecutionContext } from '@/lib/ai/agent-context';
 import {
@@ -107,6 +107,8 @@ export async function processAgentMessage({
   fileSize,
   fileMimeType,
   channel = 'whatsapp',
+  appIdToken,
+  skipFirestorePersist = false,
 }: {
   conversationId: string;
   clientPhone: string;
@@ -123,9 +125,29 @@ export async function processAgentMessage({
   fileSize?: number;
   fileMimeType?: string;
   channel?: 'whatsapp' | 'simulador' | 'web' | 'app';
+  appIdToken?: string;
+  skipFirestorePersist?: boolean;
 }) {
   try {
-    if (channel !== 'web') {
+    let verifiedAppUid = '';
+    let verifiedAppEmail = '';
+    if (channel === 'app') {
+      let authorized = false;
+      if (appIdToken && appIdToken.length >= 20) {
+        try {
+          const decodedAppToken = await getAuth().verifyIdToken(appIdToken);
+          verifiedAppUid = String(decodedAppToken?.uid || '');
+          verifiedAppEmail = String(decodedAppToken?.email || '');
+          authorized = Boolean(verifiedAppUid);
+        } catch {
+          authorized = false;
+        }
+      }
+      if (!authorized) {
+        await verifyStaffAccess();
+      }
+      userMessage = String(userMessage || '').slice(0, 1500);
+    } else if (channel !== 'web') {
       await verifyStaffAccess();
     } else {
       if (!/^web_[a-z0-9_-]{6,80}$/i.test(String(conversationId || ''))) {
@@ -190,19 +212,103 @@ export async function processAgentMessage({
     if (fileSize) msgMetadata.fileSize = fileSize;
     if (fileMimeType) msgMetadata.fileMimeType = fileMimeType;
 
-    // 1. Guardar mensaje del cliente en la subcolección
+    // 1. Guardar mensaje del cliente en la subcolección (si no lo escribió ya el cliente App Móvil)
     const msgRef = convRef.collection('mensajes').doc();
-    await msgRef.set({
-      id: msgRef.id,
-      conversation_id: conversationId,
-      de: 'cliente',
-      texto: userMessage,
-      timestamp: now,
-      tipo: msgTipo,
-      mediaUrl: msgMediaUrl,
-      estado: 'enviado',
-      ...(Object.keys(msgMetadata).length > 0 ? { metadata: msgMetadata } : {}),
-    });
+    if (!skipFirestorePersist) {
+      await msgRef.set({
+        id: msgRef.id,
+        conversation_id: conversationId,
+        de: 'cliente',
+        texto: userMessage,
+        timestamp: now,
+        tipo: msgTipo,
+        mediaUrl: msgMediaUrl,
+        estado: 'enviado',
+        ...(Object.keys(msgMetadata).length > 0 ? { metadata: msgMetadata } : {}),
+      });
+    }
+
+    // 1.5 ANTIFRAUDE INASISTENCIA ("SÍ ASISTÍ"): Detección prioritaria de disputa de strike/inasistencia
+    const normalizedNoShowText = (effectiveUserMessage || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    const convTags: string[] = Array.isArray(convData?.etiquetas) ? convData.etiquetas : [];
+    const isAntiFraudDispute =
+      /^\s*(?:si\s+asisti|yo\s+si\s+(?:fui|asisti)|si\s+fui\s+a\s+mi\s+cita)\b/.test(normalizedNoShowText) ||
+      (convTags.includes('auditoria_inasistencia') && /\bsi\s+(?:asisti|fui)\b/.test(normalizedNoShowText));
+
+    if (isAntiFraudDispute) {
+      await convRef.set(
+        {
+          id: conversationId,
+          cliente_telefono: clientPhone,
+          cliente_nombre: clientName || convData?.cliente_nombre || 'Cliente',
+          ...(clientEmail ? { cliente_correo: clientEmail } : {}),
+          ultimo_mensaje: effectiveUserMessage.slice(0, 220),
+          fecha_ultimo_mensaje: now,
+          mensajes_no_leidos: FieldValue.increment(1),
+          modo_atencion: 'requiere_atencion',
+          requiere_atencion_humana: true,
+          motivo_atencion_humana: 'ALERTA ANTIFRAUDE: El cliente reporta que SÍ ASISTIÓ a una cita marcada como inasistencia/cancelada.',
+          etiquetas: FieldValue.arrayUnion('auditoria_inasistencia'),
+          canal: channel,
+          updated_at: now,
+          ...(convDoc.exists ? {} : { created_at: now }),
+        },
+        { merge: true }
+      );
+
+      const clientDisp = clientName || convData?.cliente_nombre || clientPhone || 'Cliente';
+      await Promise.all([
+        db.collection('audit_logs').add({
+          action: 'ALERTA_ANTIFRAUDE_SI_ASISTI',
+          details: `El cliente ${clientDisp} (${clientPhone}) respondió "${effectiveUserMessage.slice(0, 120)}" disputando un reporte de inasistencia/cancelación en conversación ${conversationId}.`,
+          userId: convData?.cliente_id || conversationId,
+          userName: clientDisp,
+          userRole: 'Cliente',
+          severity: 'critical',
+          entityId: conversationId,
+          timestamp: FieldValue.serverTimestamp(),
+        }),
+        db.collection('gerencia_recordatorios').add({
+          categoria: 'auditoria_seguridad',
+          prioridad: 'alta',
+          titulo: `Auditoría Antifraude: ${clientDisp} reporta "SÍ ASISTÍ"`,
+          detalle: `El cliente respondió "${effectiveUserMessage.slice(0, 150)}" tras recibir notificación de inasistencia/cancelación. Verificar cámara/registro en sucursal y validar cortesía si corresponde.`,
+          origen: 'Protocolo Antifraude Janeth',
+          completado: false,
+          creado_en: FieldValue.serverTimestamp(),
+        }),
+      ]).catch(() => {});
+
+      const antiFraudReply =
+        `¡Recibido${clientName ? `, ${clientName}` : ''}! Hemos registrado tu reporte con prioridad máxima para nuestro equipo de Dirección General y Auditoría. 🔍\n\n` +
+        `En breve revisaremos el registro en sucursal y te confirmaremos por este mismo chat el seguimiento de tu corte de cortesía. Gracias por ayudarnos a mantener la excelencia en VATOS ALFA.`;
+
+      if (!skipFirestorePersist) {
+        const botMsgRef = convRef.collection('mensajes').doc();
+        await botMsgRef.set({
+          id: botMsgRef.id,
+          conversation_id: conversationId,
+          de: 'bot',
+          texto: antiFraudReply,
+          timestamp: new Date(),
+          tipo: 'texto',
+          estado: 'enviado',
+        });
+        await convRef.update({ ultimo_mensaje: antiFraudReply, fecha_ultimo_mensaje: new Date() });
+      }
+
+      return {
+        success: true,
+        replied: true,
+        botReply: antiFraudReply,
+        status: 'requiere_atencion',
+        audioTranscription: transcribedAudioText || undefined,
+      };
+    }
 
     // Cargar configuración personalizada del Asistente Sofía y Garantías con caché TTL de 120s
     const gCache = globalThis as unknown as {
@@ -232,7 +338,8 @@ export async function processAgentMessage({
     }
 
     const botActive = sofiaConfig ? sofiaConfig.botActive !== false : true;
-    const assistantName = sofiaConfig?.assistantName || 'Janet';
+    const rawAssistantName = String(sofiaConfig?.assistantName || '').trim();
+    const assistantName = !rawAssistantName || /^janet$/i.test(rawAssistantName) ? 'Janeth' : rawAssistantName;
     const assistantRole = sofiaConfig?.assistantRole || 'Recepcionista Humana de Barbería';
     const tone = sofiaConfig?.tone || 'calido_profesional';
     const customInstructions = sofiaConfig?.customInstructions || '';
@@ -243,7 +350,7 @@ export async function processAgentMessage({
     const takeoverKeywordsStr = sofiaConfig?.takeoverKeywords || 'humano, humana, persona, recepcionista, recepcion, gerente, queja, hablar con alguien, asesor, operador, atencion humana, persona real';
     const punctualityTolerance = sofiaConfig?.punctualityToleranceMinutes ?? 5;
     const minChildAge = sofiaConfig?.minChildAge ?? 3;
-    const addressReferences = sofiaConfig?.addressReferences || 'Sobre Av. Cerro Sombrerete, Col. Cipreses. Contamos con cajones de estacionamiento al frente para clientes.';
+    const addressReferences = sofiaConfig?.addressReferences || 'Consulta sucursales activas en la plataforma.';
 
     // Palabras clave combinadas para traspaso humano (incluyendo alertas de garantías graves)
     const garantiasKeywords = garantiasConfig?.escalamientoHumano?.activo !== false
@@ -294,48 +401,53 @@ export async function processAgentMessage({
       ? `🎤 ${transcribedAudioText}`
       : userMessage;
 
-    await convRef.set(
-      {
-        id: conversationId,
-        cliente_telefono: clientPhone,
-        cliente_nombre: clientName || convData?.cliente_nombre || 'Cliente',
-        ...(clientEmail ? { cliente_correo: clientEmail } : {}),
-        ultimo_mensaje: previewLastMessage,
-        fecha_ultimo_mensaje: now,
-        mensajes_no_leidos: FieldValue.increment(1),
-        modo_atencion: currentMode,
-        ...(isTakeover
-          ? { requiere_atencion_humana: true, motivo_atencion_humana: 'El cliente solicitó hablar con una persona de recepción.' }
-          : isInactiveForOneHour && currentMode === 'bot_activo'
-          ? { requiere_atencion_humana: false, motivo_atencion_humana: null }
-          : {}),
-        canal: channel,
-        updated_at: now,
-        ...(convDoc.exists ? {} : { created_at: now }),
-      },
-      { merge: true }
-    );
+    if (!skipFirestorePersist) {
+      await convRef.set(
+        {
+          id: conversationId,
+          cliente_telefono: clientPhone,
+          cliente_nombre: clientName || convData?.cliente_nombre || 'Cliente',
+          ...(clientEmail ? { cliente_correo: clientEmail } : {}),
+          ultimo_mensaje: previewLastMessage,
+          fecha_ultimo_mensaje: now,
+          mensajes_no_leidos: FieldValue.increment(1),
+          modo_atencion: currentMode,
+          ...(isTakeover
+            ? { requiere_atencion_humana: true, motivo_atencion_humana: 'El cliente solicitó hablar con una persona de recepción.' }
+            : isInactiveForOneHour && currentMode === 'bot_activo'
+            ? { requiere_atencion_humana: false, motivo_atencion_humana: null }
+            : {}),
+          canal: channel,
+          updated_at: now,
+          ...(convDoc.exists ? {} : { created_at: now }),
+        },
+        { merge: true }
+      );
+    }
 
     // Si se activó traspaso por palabra clave
     if (isTakeover && !['humano_al_mando', 'requiere_atencion'].includes(convData?.modo_atencion) && botActive) {
-      const takeoverNotice = `Con mucho gusto te comunico con el equipo de recepción de VATOS ALFA. Tu solicitud quedó registrada para que continúen por este medio.`;
-      const botMsgRef = convRef.collection('mensajes').doc();
-      await botMsgRef.set({
-        id: botMsgRef.id,
-        conversation_id: conversationId,
-        de: 'bot',
-        texto: takeoverNotice,
-        timestamp: new Date(),
-        tipo: 'texto',
-        estado: 'enviado',
-      });
+      const takeoverNotice = `Con mucho gusto te comunico con nuestro equipo de atención humana de VATOS ALFA. Tu solicitud quedó registrada para que continúen por este medio.`;
+      if (!skipFirestorePersist) {
+        const botMsgRef = convRef.collection('mensajes').doc();
+        await botMsgRef.set({
+          id: botMsgRef.id,
+          conversation_id: conversationId,
+          de: 'bot',
+          texto: takeoverNotice,
+          timestamp: new Date(),
+          tipo: 'texto',
+          estado: 'enviado',
+        });
 
-      await convRef.update({ ultimo_mensaje: takeoverNotice, fecha_ultimo_mensaje: new Date() });
+        await convRef.update({ ultimo_mensaje: takeoverNotice, fecha_ultimo_mensaje: new Date() });
+      }
       return {
         success: true,
         replied: true,
         botReply: takeoverNotice,
-        status: 'humano_al_mando',
+        status: 'requiere_atencion',
+        audioTranscription: transcribedAudioText || undefined,
       };
     }
 
@@ -359,7 +471,7 @@ export async function processAgentMessage({
       };
     }
 
-    if (sofiaConfig?.responseSchedule === 'horario_comercial' && channel !== 'simulador') {
+    if (sofiaConfig?.responseSchedule === 'horario_comercial' && channel !== 'simulador' && channel !== 'app') {
       const timeInfo = getMexicoDateInfo();
       const day = new Intl.DateTimeFormat('es-MX', { timeZone: 'America/Mexico_City', weekday: 'long' })
         .format(now).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -399,6 +511,8 @@ export async function processAgentMessage({
       clientEmail: resolvedClientEmail,
       clientNotes,
       clientId: convData?.cliente_id,
+      verifiedUid: verifiedAppUid || undefined,
+      verifiedEmail: verifiedAppEmail || undefined,
       channel,
       simulation: channel === 'simulador' || conversationId.startsWith('sim-sandbox'),
     };
@@ -670,10 +784,55 @@ export async function processAgentMessage({
      * NO polemices. Llama de inmediato a solicitar_recepcion indicando el motivo "Reclamo de garantía o inconformidad grave" y responde con respeto y serenidad: "${mensajeTransferenciaGarantia}".`
         : '';
 
+      // Cargar configuración real de Pase Alfa y sucursales activas para evitar reglas o direcciones fijas
+      let paseStampsReqPaid = 9;
+      let paseNextFreeNum = 10;
+      let goldVisitasMin = 12;
+      let goldGastoMin = 2400;
+      let goldCashback = 5;
+      let vipVisitasMin = 24;
+      let vipGastoMin = 4800;
+      let vipCashback = 7;
+      let memberCashback = 3;
+      let branchesPromptSection = '';
+
+      try {
+        const [paseDoc, localesSnap] = await Promise.all([
+          db.collection('configuracion').doc('pase_alfa').get(),
+          db.collection('locales').get(),
+        ]);
+        if (paseDoc.exists) {
+          const pd = paseDoc.data() || {};
+          const rawSellosReq = Number(pd.sellosRequeridos || 10);
+          paseStampsReqPaid = rawSellosReq === 10 ? 9 : Math.max(1, rawSellosReq);
+          paseNextFreeNum = paseStampsReqPaid + 1;
+          const nv = pd.niveles_config || {};
+          if (nv.member?.cashbackPct !== undefined) memberCashback = Number(nv.member.cashbackPct);
+          if (nv.gold?.visitasMin !== undefined) goldVisitasMin = Number(nv.gold.visitasMin);
+          if (nv.gold?.gastoMin !== undefined) goldGastoMin = Number(nv.gold.gastoMin);
+          if (nv.gold?.cashbackPct !== undefined) goldCashback = Number(nv.gold.cashbackPct);
+          if (nv.vip?.visitasMin !== undefined) vipVisitasMin = Number(nv.vip.visitasMin);
+          if (nv.vip?.gastoMin !== undefined) vipGastoMin = Number(nv.vip.gastoMin);
+          if (nv.vip?.cashbackPct !== undefined) vipCashback = Number(nv.vip.cashbackPct);
+        }
+        const activeLocs = localesSnap.docs.filter((d) => d.data()?.active !== false);
+        if (activeLocs.length > 0) {
+          const branchLines = activeLocs.map((d) => {
+            const ld = d.data() || {};
+            const isAuto = ld.modalidad_sucursal === 'sin_recepcionista' || ld.tiene_recepcion === false;
+            return `• ${ld.name || 'Sucursal'}: ${ld.address || 'Querétaro'} (${isAuto ? 'Sucursal automatizada SIN recepción presencial: cuenta con Kiosco digital y check-in con QR en la App/barbero directo' : 'Sucursal con recepción presencial'})`;
+          });
+          branchesPromptSection =
+            `\nSUCURSALES ACTIVAS Y MODALIDAD DE ATENCIÓN:\n${branchLines.join('\n')}\n` +
+            `- REGLA PARA SUCURSALES SIN RECEPCIÓN PRESENCIAL: Si un cliente tiene cita o pregunta por una sucursal automatizada, NUNCA lo mandes "a recepción en mostrador". Indícale con claridad que al llegar puede hacer su check-in directamente en el Kiosco digital de la entrada usando el QR de su App Móvil o con su número de celular, y si requiere asistencia humana por el chat, nuestro equipo central lo atiende.\n`;
+        }
+      } catch (_) {}
+
       const systemPrompt = `Eres ${assistantName}, nuestra Agente Inteligente y Recepcionista Oficial de VATOS ALFA Barber Shop en Querétaro, México.
 Atiendes a los clientes directamente desde el Chat Oficial integrado en la aplicación de VATOS ALFA.
-Tu función configurada es ${assistantRole}. Atiende con ${toneDescription}. Si te preguntan si eres una persona, explica con orgullo que eres ${assistantName}, la asistente inteligente de recepción de VATOS ALFA, y que también puedes comunicarlos con un compañero humano de recepción cuando lo deseen.
+Tu función configurada es ${assistantRole}. Atiende con ${toneDescription}. Si te preguntan si eres una persona, explica con orgullo que eres ${assistantName}, la asistente inteligente de VATOS ALFA, y que también puedes comunicarlos con un compañero humano del equipo cuando lo deseen.
 ${liveServicesPromptCatalog}
+${branchesPromptSection}
 
 REGLAS ESTRICTAS DE SEGURIDAD, PRIVACIDAD Y CONFIDENCIALIDAD (PROHIBIDO REVELAR INFORMACIÓN SENSIBLE):
 - CERO FINANZAS INTERNAS: Está estrictamente prohibido revelar ingresos de la barbería, ventas totales, cortes de caja, comisiones de los barberos, sueldos, costos de compra/proveedor de productos, márgenes de utilidad o métricas financieras del negocio.
@@ -684,16 +843,16 @@ REGLAS ESTRICTAS DE SEGURIDAD, PRIVACIDAD Y CONFIDENCIALIDAD (PROHIBIDO REVELAR 
 DOMINIO TOTAL DE VATOS ALFA: PASE ALFA CLUB, ALFA COINS Y PROMOCIONES:
 - Tienes conocimiento absoluto sobre el programa de lealtad oficial "Pase Alfa Club" y las promociones de VATOS ALFA. Cuando el cliente pregunte sobre el Pase Alfa, sellos, cuánto vale un AlfaCoin, cómo ganar monedas, sus puntos o qué promociones vigentes hay (y sus términos y condiciones), consulta siempre la herramienta consultar_pase_alfa_y_promociones para brindarle datos exactos en tiempo real:
   1. TARJETA DE SELLOS PASE ALFA (CORTES ACUMULADOS):
-     * Por cada visita pagada en la barbería, el cliente acumula 1 sello digital en su Pase Alfa.
-     * Al acumular 9 sellos pagados, su visita #10 (décimo corte de cabello) es 100% GRATIS. Una vez canjeado el 10° corte, el contador se reinicia para un nuevo ciclo.
+     * Por cada visita pagada en la barbería desde su registro en la App Móvil, el cliente acumula 1 sello digital en su Pase Alfa.
+     * Al acumular ${paseStampsReqPaid} sellos pagados, su visita #${paseNextFreeNum} (corte de cabello de cortesía) es 100% GRATIS (canjeable Lunes a Viernes con cita previa en servicio individual "Corte de cabello"). Una vez canjeado, el contador se reinicia para un nuevo ciclo.
   2. ¿QUÉ SON LOS ALFA COINS Y CUÁNTO VALEN EN PESOS MEXICANOS (MXN)?:
      * Los ALFA COINS son la moneda electrónica oficial de lealtad del Club Vatos Alfa para clientes con su cuenta vinculada en la App Móvil.
-     * ¿Cómo se ganan?: Por cada $1.00 MXN efectivamente pagado en servicios o productos en la barbería, el cliente gana 1 ALFA COIN (1 peso pagado = 1 AlfaCoin acumulado).
-     * ¿Cuánto vale 1 ALFA COIN en pesos?: Su valor en dinero depende del nivel del cliente en el Pase Alfa Club:
-       • Nivel Alfa Member (0 a 3 visitas): Bonificación del 3% -> 1 ALFA COIN vale $0.03 MXN (100 AlfaCoins = $3.00 MXN).
-       • Nivel Alfa Gold (4 o más visitas, o $1,500+ MXN acumulados): Bonificación del 5% -> 1 ALFA COIN vale $0.05 MXN (100 AlfaCoins = $5.00 MXN).
-       • Nivel Alfa Black VIP (8 o más visitas, o $3,500+ MXN acumulados): Bonificación del 7% -> 1 ALFA COIN vale $0.07 MXN (100 AlfaCoins = $7.00 MXN).
-     * ¿Cómo se canjean?: Los AlfaCoins acumulados se pueden utilizar como descuento directo en pesos mexicanos al pagar cualquier servicio o producto en la recepción de la barbería. No son canjeables por dinero en efectivo ni transferibles entre cuentas.
+     * ¿Cómo se ganan?: Por cada $1.00 MXN efectivamente pagado en servicios o productos, el cliente gana 1 ALFA COIN (1 peso pagado = 1 AlfaCoin acumulado, multiplicado en días promocionales si está activo).
+     * ¿Cuánto vale 1 ALFA COIN en pesos?: Su valor en dinero depende del nivel del cliente en el Pase Alfa Club (calculado sobre visitas y consumo posteriores a su registro en la App):
+       • Nivel Alfa Member (nivel inicial al activar la App): Bonificación del ${memberCashback}% -> 1 ALFA COIN vale $${(memberCashback / 100).toFixed(2)} MXN.
+       • Nivel Alfa Gold (${goldVisitasMin}+ visitas Pase Alfa, o $${goldGastoMin.toLocaleString('es-MX')}+ MXN acumulados): Bonificación del ${goldCashback}% -> 1 ALFA COIN vale $${(goldCashback / 100).toFixed(2)} MXN + 10% de descuento en productos.
+       • Nivel Alfa Black VIP (${vipVisitasMin}+ visitas Pase Alfa, o $${vipGastoMin.toLocaleString('es-MX')}+ MXN acumulados): Bonificación del ${vipCashback}% -> 1 ALFA COIN vale $${(vipCashback / 100).toFixed(2)} MXN + 15% de descuento en productos + 1 Barba Express gratis al mes.
+     * ¿Cómo se canjean?: Los AlfaCoins acumulados se pueden utilizar como descuento directo en pesos mexicanos al pagar cualquier servicio o producto (en sucursal, Kiosco o App). No son canjeables por dinero en efectivo ni transferibles entre cuentas.
   3. PROMOCIONES Y TÉRMINOS Y CONDICIONES:
      * Para informar sobre promociones activas, paquetes o descuentos especiales y sus términos y condiciones exactos (vigencia, días aplicables, servicios incluidos y restricción de no acumulabilidad con otras promociones o corte gratis del Pase Alfa), llama siempre a consultar_pase_alfa_y_promociones. NUNCA inventes regalos de cumpleaños ni promociones que no estén activas en la base de datos.
 ${garantiasPromptSection}
@@ -771,6 +930,7 @@ ANTICIPOS Y PAGOS:
 - Los montos, porcentajes y necesidad de anticipo son los devueltos por las herramientas, nunca un ejemplo fijo.
 - Si la cita NO requiere anticipo, confírmala limpio para liquidar directo en sucursal (sin enviar pasarela de pago, salvo que el cliente pida explícitamente pagar todo en línea por adelantado).
 - Si la cita SÍ requiere anticipo, explica con claridad que queda en estado "Pendiente de pago" y comparte únicamente el linkPago real, completo y en su propia línea. Advierte amablemente al cliente que cuenta con 30 minutos de tolerancia para realizar su pago o la cita se cancelará automáticamente para liberar el espacio.
+${channel === 'app' && verifiedAppUid ? '- PAGO CON SALDO PASE ALFA (APP MÓVIL): Si el cliente solicita usar su Saldo Pase Alfa (monedero) para cubrir el anticipo o liquidar el total completo de su cita y confirma el cargo, ejecuta directamente pagar_anticipo_con_saldo (con modalidad "anticipo" o "total") sin pedirle que salga del chat.' : ''}
 - OPCIÓN DE LIQUIDAR EL 100% EN LÍNEA: Si al momento de agendar el cliente indica que prefiere pagar el total completo de una vez (ej. "quiero dejar pagado el total", "mándame liga por todo"), pasa liquidarTotalEnLinea: true en crear_cita. Si la cita ya fue registrada y el cliente después te pide pagar el 100% en vez de solo el anticipo (ej. "mejor mándame el link por los 140 completos"), NUNCA crees otra cita duplicada: llama a generar_enlace_pago_cita con modalidad: "total" y envíale la nueva liga.
 - CERO PROPINAS EN LÍNEA: Jamás pidas ni agregues propina en anticipos o pagos en línea; las propinas solo se manejan opcionalmente en sucursal al concluir el servicio.
 - Una captura o "ya pagué" no confirma fondos. El comprobante queda en el chat; la validación corresponde al sistema de pagos o a recepción. Si necesita revisión, usa solicitar_recepcion sin pedir que pague dos veces.
@@ -955,18 +1115,7 @@ ${fileUrl ? `El cliente adjuntó un archivo o documento llamado "${fileName || '
       return { success: true, replied: false, status: latestMode };
     }
 
-    // 4. Guardar respuesta del bot en Firestore
-    const botMsgRef = convRef.collection('mensajes').doc();
-    await botMsgRef.set({
-      id: botMsgRef.id,
-      conversation_id: conversationId,
-      de: 'bot',
-      texto: botReplyText,
-      timestamp: new Date(),
-      tipo: 'texto',
-      estado: 'enviado',
-    });
-
+    // 4. Guardar respuesta del bot en Firestore (si no la persiste ya ChatScreen App Móvil)
     const botTextLower = botReplyText.toLowerCase();
     const offeredUpsellNow = (
       botTextLower.includes('antes de agendarte') ||
@@ -977,25 +1126,43 @@ ${fileUrl ? `El cliente adjuntó un archivo o documento llamado "${fileName || '
       botTextLower.includes('arreglo de barba')
     );
 
-    const convUpdatePayload: Record<string, any> = {
-      ultimo_mensaje: botReplyText,
-      fecha_ultimo_mensaje: new Date(),
-    };
+    if (!skipFirestorePersist) {
+      const botMsgRef = convRef.collection('mensajes').doc();
+      await botMsgRef.set({
+        id: botMsgRef.id,
+        conversation_id: conversationId,
+        de: 'bot',
+        texto: botReplyText,
+        timestamp: new Date(),
+        tipo: 'texto',
+        estado: 'enviado',
+      });
 
-    if (currentMode === 'bot_activo') {
-      convUpdatePayload.mensajes_no_leidos = 0;
+      const convUpdatePayload: Record<string, any> = {
+        ultimo_mensaje: botReplyText,
+        fecha_ultimo_mensaje: new Date(),
+      };
+
+      if (currentMode === 'bot_activo') {
+        convUpdatePayload.mensajes_no_leidos = 0;
+      }
+
+      if (offeredUpsellNow) {
+        convUpdatePayload.fecha_ultima_oferta_cruzada = now;
+      }
+
+      await convRef.update(convUpdatePayload);
+    } else if (offeredUpsellNow) {
+      await convRef.set({ fecha_ultima_oferta_cruzada: now }, { merge: true }).catch(() => {});
     }
 
-    if (offeredUpsellNow) {
-      convUpdatePayload.fecha_ultima_oferta_cruzada = now;
-    }
-
-    await convRef.update(convUpdatePayload);
+    const finalMode = executionContext.humanHandoffRequested ? 'requiere_atencion' : currentMode;
 
     return {
       success: true,
       replied: true,
       botReply: botReplyText,
+      status: finalMode,
       audioTranscription: transcribedAudioText || undefined,
       toolsUsed,
     };

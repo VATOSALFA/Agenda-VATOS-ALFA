@@ -1,5 +1,6 @@
 import { cache } from 'react';
 import { getDb } from '@/lib/firebase-server';
+import { getGoogleRatingServerSummary, type GoogleRatingSummary } from '@/lib/google-rating';
 import type { TemaTemporadaId, TemporadaAppConfig } from '@/components/shared/seasonal-effects-web-overlay';
 
 export interface PublicLandingData {
@@ -14,6 +15,7 @@ export interface PublicLandingData {
   promotions: any[];
   cortesReales: any[];
   paseAlfaConfig: any | null;
+  googleRating?: GoogleRatingSummary | null;
 }
 
 export interface ServerCompanyBootstrap {
@@ -290,6 +292,7 @@ export const getPublicLandingData = cache(async (): Promise<PublicLandingData> =
                 active: true,
                 visible_en_web: true,
                 images: s.images,
+                durationPorProfesional: s.durationPorProfesional,
                 ...(s.payment_type === 'online-deposit'
                   ? {
                       payment_type: s.payment_type,
@@ -322,6 +325,8 @@ export const getPublicLandingData = cache(async (): Promise<PublicLandingData> =
                 acceptsOnline: true,
                 local_id: p.local_id ?? null,
                 order: p.order ?? null,
+                services: Array.isArray(p.services) ? p.services : undefined,
+                schedule: p.schedule ?? undefined,
               })
             )
         : [];
@@ -409,6 +414,18 @@ export const getPublicLandingData = cache(async (): Promise<PublicLandingData> =
           googleRating: w.googleRating,
           googleReviewCount: w.googleReviewCount,
           googlePlaceId: w.googlePlaceId,
+          customerFields: w.customerFields,
+          email: w.email,
+          phone: w.phone,
+          address: w.address,
+          notes: w.notes,
+          birthday: w.birthday,
+          predefinedNotes: w.predefinedNotes,
+          privacyText: w.privacyText,
+          privacyUrl: w.privacyUrl,
+          termsText: w.termsText,
+          termsUrl: w.termsUrl,
+          termsAndConditionsEnabled: w.termsAndConditionsEnabled,
         }),
       ];
     }
@@ -495,6 +512,13 @@ export const getPublicLandingData = cache(async (): Promise<PublicLandingData> =
       profesionalesRes.status === 'fulfilled' &&
       empresaRes.status === 'fulfilled';
 
+    const defaultPlaceId =
+      locales?.[0]?.placeId ||
+      locales?.[0]?.google_place_id ||
+      settingsData?.[0]?.googlePlaceId ||
+      null;
+    const googleRating = await getGoogleRatingServerSummary(defaultPlaceId).catch(() => null);
+
     return {
       fetchedOnServer,
       services,
@@ -507,6 +531,7 @@ export const getPublicLandingData = cache(async (): Promise<PublicLandingData> =
       promotions,
       cortesReales,
       paseAlfaConfig,
+      googleRating,
     };
   } catch (error) {
     console.warn('[public-landing-data] Error fetching public landing data on server:', error);

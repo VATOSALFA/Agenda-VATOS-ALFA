@@ -308,7 +308,7 @@ export function getPendingDepositTiming(
     };
   }
 
-  const rawCreated = res?.creado_en || res?.createdAt || res?.creada_el;
+  const rawCreated = res?.creado_en || res?.createdAt || res?.created_at || res?.creada_el;
   let createdMs: number | null = null;
 
   if (typeof rawCreated?.toMillis === 'function') {

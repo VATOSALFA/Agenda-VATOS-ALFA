@@ -343,9 +343,14 @@ export async function getBarberScheduleForDay({
   let isEntireDayCovered = false;
 
   if (!isWorkingDay) {
-    // If not working day, whole day is covered as free/unavailable
-    isEntireDayCovered = true;
-    isEntireShiftBlocked = true;
+    if (specialAvailableHours.length > 0) {
+      isEntireDayCovered = false;
+      isEntireShiftBlocked = false;
+    } else {
+      // If not working day, whole day is covered as free/unavailable
+      isEntireDayCovered = true;
+      isEntireShiftBlocked = true;
+    }
   } else if (workingHours) {
     const shiftStartM = timeToMinutes(workingHours.start);
     const shiftEndM = timeToMinutes(workingHours.end);
@@ -403,7 +408,13 @@ export async function getBarberScheduleForDay({
   // 7. Generate concise human-readable status description
   let statusDescription = '';
   if (!isWorkingDay) {
-    statusDescription = `${displayName} no labora los ${dayKey}s (marcado en agenda como Día libre / No disponible todo el día).`;
+    if (specialAvailableHours.length > 0) {
+      statusDescription = `${displayName} tiene horario habilitado especial para este día: ${specialAvailableHours
+        .map((a) => `${a.hora_inicio}-${a.hora_fin} ("${a.motivo}")`)
+        .join(', ')}.`;
+    } else {
+      statusDescription = `${displayName} no labora los ${dayKey}s (marcado en agenda como Día libre / No disponible todo el día).`;
+    }
   } else if (workingHours) {
     const nonWorkParts: string[] = [];
     if (nonWorkBefore) nonWorkParts.push(`antes de ${nonWorkBefore.end} no disponible`);
@@ -461,12 +472,27 @@ export function calculateBarberFreeSlots(
   schedule: BarberDayScheduleInfo,
   durationMinutes = 40
 ): string[] {
-  if (!schedule.isWorkingDay || !schedule.workingHours) {
-    return [];
+  const openWindows: Array<{ startM: number; endM: number }> = [];
+
+  if (schedule.isWorkingDay && schedule.workingHours) {
+    const shiftStartM = timeToMinutes(schedule.workingHours.start);
+    const shiftEndM = timeToMinutes(schedule.workingHours.end);
+    if (shiftEndM > shiftStartM) {
+      openWindows.push({ startM: shiftStartM, endM: shiftEndM });
+    }
   }
 
-  const shiftStartM = timeToMinutes(schedule.workingHours.start);
-  const shiftEndM = timeToMinutes(schedule.workingHours.end);
+  for (const avail of schedule.specialAvailableHours || []) {
+    const aStart = timeToMinutes(avail.hora_inicio);
+    const aEnd = timeToMinutes(avail.hora_fin);
+    if (aEnd > aStart) {
+      openWindows.push({ startM: aStart, endM: aEnd });
+    }
+  }
+
+  if (openWindows.length === 0) {
+    return [];
+  }
 
   // Busy intervals
   const busyIntervals: Array<{ startM: number; endM: number }> = [];
@@ -494,21 +520,25 @@ export function calculateBarberFreeSlots(
     });
   }
 
-  const availableSlots: string[] = [];
+  const slotMinutesSet = new Set<number>();
 
-  // Check every 15 minutes within shift
-  for (let m = shiftStartM; m + durationMinutes <= shiftEndM; m += 15) {
-    const slotStart = m;
-    const slotEnd = m + durationMinutes;
+  // Check every 15 minutes within all open windows (normal shift + special 'available' blocks)
+  for (const win of openWindows) {
+    for (let m = win.startM; m + durationMinutes <= win.endM; m += 15) {
+      const slotStart = m;
+      const slotEnd = m + durationMinutes;
 
-    const collides = busyIntervals.some(
-      (b) => slotStart < b.endM && slotEnd > b.startM
-    );
+      const collides = busyIntervals.some(
+        (b) => slotStart < b.endM && slotEnd > b.startM
+      );
 
-    if (!collides) {
-      availableSlots.push(minutesToTime(slotStart));
+      if (!collides) {
+        slotMinutesSet.add(slotStart);
+      }
     }
   }
 
-  return availableSlots;
+  return Array.from(slotMinutesSet)
+    .sort((a, b) => a - b)
+    .map((m) => minutesToTime(m));
 }

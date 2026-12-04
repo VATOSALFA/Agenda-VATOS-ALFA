@@ -8,6 +8,7 @@ import { getGerenciaAgentTools, janetCallerStorage } from '@/lib/ai/gerencia-too
 import { getMexicoDateInfo, sanitizeExecutiveMessage } from '@/lib/ai/agent-utils';
 import { checkRateLimit } from '@/lib/server-auth';
 import { WEAK_BLOCKED_AUTH_CODES } from '@/lib/auth-code-validator';
+import { cancelReservationWithWalletPolicyServer } from '@/lib/services/reservation-cancellation-server';
 
 function serializeDocDate(val: any): string {
   if (!val) return new Date().toISOString();
@@ -120,7 +121,7 @@ export async function getGerenciaDashboardSnapshot(idToken: string) {
       titulo: 'Conteo físico de inventario de productos',
       detalle:
         'Verificar existencias físicas en vitrina de pomadas, ceras y productos contra el stock del sistema.',
-      origen: 'Recordatorio Automático Janet',
+      origen: 'Recordatorio Automático Janeth',
       completado: false,
       creado_en: FieldValue.serverTimestamp(),
     });
@@ -130,7 +131,7 @@ export async function getGerenciaDashboardSnapshot(idToken: string) {
       titulo: 'Revisión de insumos operativos de barbería',
       detalle:
         'Revisar stock de navajas, papel cuello, gel para afeitar, toallas limpias y desinfectante para la semana.',
-      origen: 'Recordatorio Automático Janet',
+      origen: 'Recordatorio Automático Janeth',
       completado: false,
       creado_en: FieldValue.serverTimestamp(),
     });
@@ -236,7 +237,7 @@ export async function processGerenciaAgentMessage({
   audioDuration?: number;
 }) {
   const managerUser = await verifyBranchManagerAccess(idToken);
-  const assistantName = managerUser.role === 'Administrador general' ? 'Janet CEO' : 'Janet Gerencia';
+  const assistantName = managerUser.role === 'Administrador general' ? 'Janeth CEO' : 'Janeth Gerencia';
 
   return await janetCallerStorage.run(
     {
@@ -269,7 +270,7 @@ export async function processGerenciaAgentMessage({
           config: { thinkingLevel: 'MINIMAL' },
           prompt: [
             {
-              text: 'Escucha atentamente esta nota de voz enviada por la Administradora del Local (Beatriz/Bety) o Dirección de la barbería VATOS ALFA a su asistente operativa Janet Gerencia. Transcribe exactamente en español lo que dice (incluyendo nombres de barberos como Lalo, Alfredo, Bety, Ivon, Lupita, horarios, bloqueos, citas, ventas, inventario, insumos o recordatorios). Si el audio está en silencio, solo contiene estática, no hay voz audible, o el micrófono estaba apagado, responde EXACTAMENTE la palabra: SILENCIO. Devuelve ÚNICAMENTE el texto transcrito en español o la palabra SILENCIO sin comillas ni comentarios adicionales.',
+              text: 'Escucha atentamente esta nota de voz enviada por la Administradora del Local (Beatriz/Bety) o Dirección de la barbería VATOS ALFA a su asistente operativa Janeth Gerencia. Transcribe exactamente en español lo que dice (incluyendo nombres de barberos como Lalo, Alfredo, Bety, Ivon, Lupita, horarios, bloqueos, citas, ventas, inventario, insumos o recordatorios). Si el audio está en silencio, solo contiene estática, no hay voz audible, o el micrófono estaba apagado, responde EXACTAMENTE la palabra: SILENCIO. Devuelve ÚNICAMENTE el texto transcrito en español o la palabra SILENCIO sin comillas ni comentarios adicionales.',
             },
             {
               media: {
@@ -405,7 +406,10 @@ export async function processGerenciaAgentMessage({
 
   // Consultar configuración de Janeth Administradora en settings/sofia
   let gerenciaActive = true;
+  let gerenciaName = 'JANETH GERENCIA';
+  let gerenciaRole = 'Asistente Operativa y Copiloto de Administración de Sucursal';
   let gerenciaCustomInstructions = '';
+  let gerenciaPermissions: any = {};
   try {
     const sofiaSnap = await db.collection('settings').doc('sofia').get();
     if (sofiaSnap.exists) {
@@ -413,9 +417,23 @@ export async function processGerenciaAgentMessage({
       if (sofiaData?.gerenciaActive === false) {
         gerenciaActive = false;
       }
+      if (typeof sofiaData?.gerenciaName === 'string' && sofiaData.gerenciaName.trim()) {
+        gerenciaName = sofiaData.gerenciaName.trim();
+      }
+      if (typeof sofiaData?.gerenciaRole === 'string' && sofiaData.gerenciaRole.trim()) {
+        gerenciaRole = sofiaData.gerenciaRole.trim();
+      }
       if (typeof sofiaData?.gerenciaCustomInstructions === 'string') {
         gerenciaCustomInstructions = sofiaData.gerenciaCustomInstructions.trim();
       }
+      gerenciaPermissions = {
+        gerenciaAllowAgenda: sofiaData?.gerenciaAllowAgenda,
+        gerenciaAllowAuthCodes: sofiaData?.gerenciaAllowAuthCodes,
+        gerenciaAllowClients: sofiaData?.gerenciaAllowClients,
+        gerenciaAllowSchedules: sofiaData?.gerenciaAllowSchedules,
+        gerenciaAllowInventory: sofiaData?.gerenciaAllowInventory,
+        gerenciaAllowServicesAndCash: sofiaData?.gerenciaAllowServicesAndCash,
+      };
     }
   } catch (e) {
     // Continuar con valores por defecto
@@ -449,18 +467,18 @@ export async function processGerenciaAgentMessage({
     .slice(0, -1)
     .map((d) => {
       const data = d.data();
-      return `${data.rol === 'user' ? 'GERENCIA SUCURSAL' : 'JANET GERENCIA'}: ${data.contenido}`;
+      return `${data.rol === 'user' ? 'GERENCIA SUCURSAL' : 'JANETH GERENCIA'}: ${data.contenido}`;
     })
     .join('\n\n');
 
-  const systemPrompt = `Eres **JANET GERENCIA**, la Asistente Operativa y Copiloto de Administración de Sucursal de **VATOS ALFA Barber Shop**.
+  const systemPrompt = `Eres **${gerenciaName}**, la ${gerenciaRole} de **VATOS ALFA Barber Shop**.
 Estás en la sesión oficial de **${managerUser.name}** (${managerUser.role}).
 Fecha actual en Querétaro, México: **${friendlyToday} (${todayIso})**, hora: **${localTime}**. (Mañana es **${tomorrowIso}**).
 
 ### IDENTIDAD INDISCUTIBLE DE TU INTERLOCUTORA:
 - **TÚ SABES PERFECTAMENTE CON QUIÉN ESTÁS HABLANDO:** Estás interactuando directamente con **Beatriz Elizarraga Casas** ("Bety" o "Beatriz").
-- Beatriz es la **Administradora del Local** (Gerente de Sucursal Sombrerete) y la titular autorizada de esta sesión.
-- **Beatriz ES la máxima autoridad administrativa y operativa de esta sucursal.** En VATOS ALFA Sombrerete, ella es "la administración".
+- Beatriz es la **Administradora del Local** (Gerente de Sucursal) y la titular autorizada de esta sesión.
+- **Beatriz ES la máxima autoridad administrativa y operativa de la sucursal.** Ella representa a "la administración".
 - **ESTRICTAMENTE PROHIBIDO:**
   * Decir o sugerir "no conozco quién es la administradora" o "no sé quién es la administración".
   * Decir "mis herramientas no especifican quién es el administrador" o "debes consultarlo con la administración" (¡BEATRIZ ES LA ADMINISTRADORA!).
@@ -577,7 +595,7 @@ En la sesión de Beatriz (Administradora del Local), **tienes plenas facultades 
      **Administración -> Profesionales -> botón de lápiz de Editar -> pestaña Horario**
      Allí activa o desactiva cada día de la semana (Laboral / Descanso) y coloca la hora de entrada y salida (ej. Domingo de 13:00 a 20:00, Lunes a Martes de 14:00 a 20:00, Sábado de 14:00 a 20:00, Miércoles y Jueves Descanso).
      Al guardar, ese horario se almacena permanentemente en el documento del profesional (\`profesionales.schedule\`) y se refleja automáticamente semana a semana en la cuadrícula de la agenda interna, en la página web y en la app móvil.
-   - **CÓMO DEBES HACERLO TÚ (JANET):**
+   - **CÓMO DEBES HACERLO TÚ (JANETH):**
      * DEBES HACER EXACTAMENTE LO MISMO utilizando la herramienta \`gestionar_horario_semanal_fijo_profesional\`.
      * **MODIFICACIÓN DE UN SOLO DÍA vs TODOS LOS DÍAS (REGLA CRÍTICA):**
        - **SI BEATRIZ TE PIDE AJUSTAR UN SOLO DÍA (ej. *"Modifica el horario fijo de Eduardo los lunes de 2:00 a 8:00 por favor"*, *"A Ivon cámbiale el descanso a los martes"*, *"Ponle a Alfredo los viernes de 10 a 5"*):**
@@ -647,7 +665,7 @@ En la sesión de Beatriz (Administradora del Local), **tienes plenas facultades 
       1) **Datos y Precios:** Nombre del servicio, Categoría (Barba, Facial, Capilar, Paquete), Precio ($ MXN), Duración estándar (min), Comisión por defecto (por defecto 50%), switch "Mostrar en sitio web para reservas online" (\`visible_en_web\`) y Descripción del servicio (opcional).
       2) **Profesionales:** Selección de los profesionales que realizan este servicio (además de sincronizar automáticamente el arreglo \`services\` dentro del perfil de cada profesional en \`profesionales\`).
       3) **Pago y Foto:** Opciones de pago en línea y fotografía del servicio para el catálogo web y la app móvil.
-    - **CÓMO DEBES HACERLO TÚ (JANET):**
+    - **CÓMO DEBES HACERLO TÚ (JANETH):**
       * Cuando Beatriz te pida agregar o modificar un servicio (ej. *"Agrega un servicio de tinte para barba, duración 20 min. Que no aparezca en línea y costo en 180. De momento solo que lo realiza Bety"*):
         - **ESTRICTAMENTE PROHIBIDO decir que no puedes crear o editar servicios en el catálogo.**
         - Ejecuta INMEDIATAMENTE \`gestionar_catalogo_servicios_sucursal\` con \`accion: 'crear_servicio'\` (o \`'editar_servicio'\`), llenando todos los campos indicados: \`nombreServicio\`, \`precio\`, \`duracionMinutos\`, \`visibleEnWeb\` (false si pide que no aparezca en línea, true si sí), \`profesionalesAsignados\` (ej. \`["Bety"]\`), \`categoria\` y \`comisionValor\`.
@@ -678,7 +696,7 @@ En la sesión de Beatriz (Administradora del Local), **tienes plenas facultades 
   * **CERO BACKTICKS EN CÓDIGOS:** Escribe los códigos y términos de forma natural (ej. **código 9389**) sin comillas invertidas.
 - Sé práctica, cálida, ejecutiva y directa, tratando a Beatriz como la administradora de confianza de la sucursal.${gerenciaCustomInstructions ? `\n\n### INSTRUCCIONES PERSONALIZADAS DEL ADMINISTRADOR GENERAL (CONFIGURACIÓN):\n${gerenciaCustomInstructions}` : ''}`;
 
-  const tools = getGerenciaAgentTools();
+  const tools = getGerenciaAgentTools(gerenciaPermissions);
   let responseText = '';
   const herramientasUsadas: string[] = [];
   let propuestaGenerada: GerenciaProposalCard | null = null;
@@ -860,7 +878,7 @@ export async function executeApprovedGerenciaAction({
               used: true,
               used_at: new Date().toISOString(),
               used_by: managerUser.name,
-              used_in_module: 'Janet Gerencia (Eliminar Venta)',
+              used_in_module: 'Janeth Gerencia (Eliminar Venta)',
             });
             return { isOneTime: true };
           }
@@ -888,7 +906,7 @@ export async function executeApprovedGerenciaAction({
 
   if (tipo === 'cancelar_cita') {
     const reservaId = String(params.reservaId || '');
-    const motivo = String(params.motivo || 'Cancelada desde Janet Gerencia');
+    const motivo = String(params.motivo || 'Cancelada desde Janeth Gerencia');
     const resRef = db.collection('reservas').doc(reservaId);
     const resSnap = await resRef.get();
 
@@ -897,12 +915,17 @@ export async function executeApprovedGerenciaAction({
     }
 
     const rData = resSnap.data() || {};
-    await resRef.update({
-      estado: 'Cancelado',
-      motivo_cancelacion: motivo,
-      cancelado_por: managerUser.name,
-      cancelado_en: FieldValue.serverTimestamp(),
+    const cancelOutcome = await cancelReservationWithWalletPolicyServer({
+      db,
+      reservationId: reservaId,
+      reason: motivo,
+      actorId: managerUser.uid,
+      actorLabel: `Cancelada por ${managerUser.name} vía Janeth Gerencia`,
     });
+
+    await resRef.update({
+      cancelado_por: managerUser.name,
+    }).catch(() => {});
 
     if (rData.cliente_id) {
       try {
@@ -913,9 +936,16 @@ export async function executeApprovedGerenciaAction({
       } catch (_) {}
     }
 
+    const refundNote =
+      cancelOutcome.refundedAmount > 0
+        ? ` Se reembolsó $${cancelOutcome.refundedAmount.toFixed(2)} MXN automáticamente a su Saldo Pase Alfa.`
+        : cancelOutcome.retainedAmount > 0
+          ? ` Anticipo de $${cancelOutcome.retainedAmount.toFixed(2)} MXN retenido por política de cancelación tardía.`
+          : '';
+
     await db.collection('audit_logs').add({
       action: 'Cancelar Reserva',
-      details: `Se canceló la cita del cliente ${params.clienteNombre || 'Cliente'} mediante Janet Gerencia. Motivo: ${motivo}. Fecha: ${params.fecha} a las ${params.horaInicio}.`,
+      details: `Se canceló la cita del cliente ${params.clienteNombre || 'Cliente'} mediante Janeth Gerencia. Motivo: ${motivo}. Fecha: ${params.fecha} a las ${params.horaInicio}.${refundNote}`,
       userId: managerUser.uid,
       userName: managerUser.name,
       userRole: managerUser.role,
@@ -925,10 +955,10 @@ export async function executeApprovedGerenciaAction({
       timestamp: FieldValue.serverTimestamp(),
     });
 
-    executionSummary = `Cita de ${params.clienteNombre} cancelada y motivo registrado en Auditoría.`;
+    executionSummary = `Cita de ${params.clienteNombre} cancelada y motivo registrado en Auditoría.${refundNote}`;
   } else if (tipo === 'eliminar_venta') {
     const ventaId = String(params.ventaId || '');
-    const motivo = String(params.motivo || 'Eliminada desde Janet Gerencia');
+    const motivo = String(params.motivo || 'Eliminada desde Janeth Gerencia');
     const saleRef = db.collection('ventas').doc(ventaId);
 
     await db.runTransaction(async (transaction) => {
@@ -1150,7 +1180,7 @@ export async function executeApprovedGerenciaAction({
 
     await db.collection('audit_logs').add({
       action: 'Eliminar Venta Facturada',
-      details: `Venta ID: ${ventaId} eliminada vía Janet Gerencia. Monto: $${Number(params.total || 0).toFixed(2)} del cliente ${params.clienteNombre || 'Cliente'}. Motivo declarado: ${motivo}`,
+      details: `Venta ID: ${ventaId} eliminada vía Janeth Gerencia. Monto: $${Number(params.total || 0).toFixed(2)} del cliente ${params.clienteNombre || 'Cliente'}. Motivo declarado: ${motivo}`,
       userId: managerUser.uid,
       userName: managerUser.name,
       userRole: managerUser.role,

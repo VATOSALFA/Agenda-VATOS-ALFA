@@ -118,6 +118,7 @@ import { useLocal } from '@/contexts/local-context';
 import { logAuditAction } from '@/lib/audit-logger';
 import { validateAndConsumeAuthCode } from '@/lib/auth-code-validator';
 import { revertSaleLoyaltyAndBenefits } from '@/lib/benefit-security';
+import { appendCommissionRevertToBatch } from '@/lib/commission-revert';
 
 
 const SummaryCard = ({
@@ -552,8 +553,8 @@ export default function CashBoxPage() {
                     }
                 }
 
-                // B. Revertir Reserva asociada (si existe)
-                if (reservationRef && reservationSnap) {
+                // B. Revertir Reserva asociada (si existe y NO es una venta extra complementaria de estación)
+                if (reservationRef && reservationSnap && currentSaleData.tipo_venta !== 'extra_estacion') {
                     if (reservationSnap.exists()) {
                         const resData = reservationSnap.data();
                         const isDepositSale = currentSaleData.tipo_venta === 'anticipo' || saleRef.id.startsWith('deposit_') || currentSaleData.pago_estado === 'deposit_paid';
@@ -684,109 +685,7 @@ export default function CashBoxPage() {
             const batch = writeBatch(db);
             const egresoRef = doc(db, 'egresos', egresoToDelete.id);
 
-            // SPECIAL LOGIC: Revert Commission Payment
-            if (egresoToDelete.concepto === 'Pago de Comisión y Propinas') {
-                const professionalId = egresoToDelete.aQuien;
-
-                // Case A: Structured details exist (New payments)
-                if (egresoToDelete.commission_payment_details) {
-                    const { saleItemIds, tipSaleIds } = egresoToDelete.commission_payment_details;
-
-                    // Group item updates by saleId
-                    const salesToUpdate = new Map<string, { itemsToUnpay: number[], unpayTip: boolean }>();
-
-                    saleItemIds?.forEach((detail: { saleId: string, itemIndex: number }) => { // Type check safety
-                        if (!salesToUpdate.has(detail.saleId)) {
-                            salesToUpdate.set(detail.saleId, { itemsToUnpay: [], unpayTip: false });
-                        }
-                        salesToUpdate.get(detail.saleId)?.itemsToUnpay.push(detail.itemIndex);
-                    });
-
-                    tipSaleIds?.forEach((saleId: string) => { // Type check safety
-                        if (!salesToUpdate.has(saleId)) {
-                            salesToUpdate.set(saleId, { itemsToUnpay: [], unpayTip: false });
-                        }
-                        const data = salesToUpdate.get(saleId);
-                        if (data) data.unpayTip = true;
-                    });
-
-                    // Fetch and update each sale
-                    for (const [saleId, changes] of Array.from(salesToUpdate.entries())) {
-                        const saleRef = doc(db, 'ventas', saleId);
-                        const saleSnap = await getDoc(saleRef);
-                        if (saleSnap.exists()) {
-                            const saleData = saleSnap.data() as Sale;
-                            const newItems = [...(saleData.items || [])];
-                            let modified = false;
-
-                            changes.itemsToUnpay.forEach(index => {
-                                if (newItems[index]) {
-                                    newItems[index].commissionPaid = false;
-                                    modified = true;
-                                }
-                            });
-
-                            const updateData: any = {};
-                            if (modified) updateData.items = newItems;
-                            if (changes.unpayTip) {
-                                const currentPaidTo = saleData.tipsPaidTo || [];
-                                updateData.tipsPaidTo = currentPaidTo.filter(id => id !== professionalId);
-                                if (updateData.tipsPaidTo.length === 0) updateData.tipPaid = false;
-                            }
-
-                            if (Object.keys(updateData).length > 0) {
-                                batch.update(saleRef, updateData);
-                            }
-                        }
-                    }
-
-                } else {
-                    // Case B: Heuristic fallback (Old/Current payments)
-                    // Find sales on the same day as the expense
-                    const expenseDate = egresoToDelete.fecha instanceof Timestamp ? egresoToDelete.fecha.toDate() : new Date(egresoToDelete.fecha);
-                    const start = startOfDay(expenseDate);
-                    const end = endOfDay(expenseDate);
-
-                    const salesQuery = query(
-                        collection(db, 'ventas'),
-                        where('fecha_hora_venta', '>=', Timestamp.fromDate(start)),
-                        where('fecha_hora_venta', '<=', Timestamp.fromDate(end))
-                    );
-
-                    const salesSnap = await getDocs(salesQuery);
-
-                    salesSnap.forEach(docSnap => {
-                        const sale = docSnap.data() as Sale;
-                        let modified = false;
-                        const newItems = [...(sale.items || [])];
-
-                        // Revert item commissions
-                        newItems.forEach((item, index) => {
-                            if (item.barbero_id === professionalId && item.commissionPaid) {
-                                newItems[index].commissionPaid = false;
-                                modified = true;
-                            }
-                        });
-
-                        const updateData: any = {};
-                        if (modified) updateData.items = newItems;
-
-                        // Revert tips if this professional is involved
-                        if (sale.tipPaid || (sale.tipsPaidTo && sale.tipsPaidTo.length > 0)) {
-                            const isProfessionalInvolved = sale.items?.some(i => i.barbero_id === professionalId);
-                            if (isProfessionalInvolved) {
-                                const currentPaidTo = sale.tipsPaidTo || [];
-                                updateData.tipsPaidTo = currentPaidTo.filter(id => id !== professionalId);
-                                if (updateData.tipsPaidTo.length === 0) updateData.tipPaid = false;
-                            }
-                        }
-
-                        if (Object.keys(updateData).length > 0) {
-                            batch.update(docSnap.ref, updateData);
-                        }
-                    });
-                }
-            }
+            await appendCommissionRevertToBatch(batch, db, egresoToDelete);
 
             // Delete Egreso
             batch.delete(egresoRef);

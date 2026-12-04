@@ -15,11 +15,14 @@ service cloud.firestore {
     }
 
     function isStaff() {
+      let uPath = /databases/$(database)/documents/usuarios/$(request.auth.uid);
       return isGeneralAdmin() || (
         isAuthenticated() &&
         request.auth.token.firebase.sign_in_provider != 'anonymous' &&
         request.auth.token.get('email', '') != 'app_client_sync@vatosalfa.com' &&
-        exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
+        exists(uPath) &&
+        get(uPath).data.get('status', 'active') != 'inactive' &&
+        get(uPath).data.get('activo', true) != false
       );
     }
 
@@ -74,6 +77,7 @@ service cloud.firestore {
       let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
       let alwaysProtectedFields = [
         'exento_anticipo', 'tier',
+        'citas_no_asistidas', 'citas_canceladas', 'faltas_desde_exencion',
         'saldo_monedero', 'saldoMonedero', 'saldo_pase_alfa', 'total_recargado_monedero', 'ultima_recarga_monedero',
         'ultimo_canje_cumpleanos_anio', 'ultimo_canje_cumpleanos_folio', 'ultimo_canje_juntos_fecha', 'ultimo_sello_fecha',
         'ultimo_canje_cortesia_vip_mes', 'ultimo_canje_cortesia_vip_folio', 'fecha_ultimo_canje_cortesia_vip',
@@ -111,10 +115,12 @@ service cloud.firestore {
         )
       );
       let birthNotAbused = (
-        !changedKeys.hasAny(['fecha_nacimiento', 'cumpleanos', 'birthDate']) ||
+        !changedKeys.hasAny(['fecha_nacimiento', 'cumpleanos', 'birthDate', 'fechaNacimiento', 'dob']) ||
         (
           (resource.data.get('fecha_nacimiento', '') == '' || resource.data.get('fecha_nacimiento', null) == null) &&
-          (resource.data.get('cumpleanos', '') == '' || resource.data.get('cumpleanos', null) == null)
+          (resource.data.get('cumpleanos', '') == '' || resource.data.get('cumpleanos', null) == null) &&
+          (resource.data.get('fechaNacimiento', '') == '' || resource.data.get('fechaNacimiento', null) == null) &&
+          (resource.data.get('dob', '') == '' || resource.data.get('dob', null) == null)
         )
       );
       let rewardOnlyCleared = (
@@ -142,6 +148,10 @@ service cloud.firestore {
     match /settings/app_movil/opiniones/{opinionId} {
       allow create: if isAuthenticated();
       allow read, update, delete: if isNotAppAnonymousSync();
+    }
+    match /settings/commissions {
+      allow read: if isStaff();
+      allow write: if isAdmin();
     }
     match /settings/{docId} {
       allow read: if true;
@@ -254,14 +264,19 @@ service cloud.firestore {
         request.resource.data.get('anticipo_pagado', 0) == 0 &&
         request.resource.data.get('monto_pagado', 0) == 0 &&
         request.resource.data.get('monto_anticipo', 0) == 0 &&
-        request.resource.data.get('monto_pagado_real', 0) == 0
+        request.resource.data.get('monto_pagado_real', 0) == 0 &&
+        request.resource.data.get('pagado_con_monedero', 0) == 0 &&
+        request.resource.data.get('pagado_en_kiosco', false) == false &&
+        request.resource.data.get('kiosco_venta_id', null) == null
       );
       allow update: if isStaff() || (
         isAuthenticated() &&
         !request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'pago_estado', 'anticipoPagado', 'anticipo_pagado', 'total_pagado',
           'monto_pagado', 'monto_pagado_real', 'monto_anticipo',
-          'mercado_pago_id', 'venta_id', 'exento_anticipo'
+          'pagado_con_monedero', 'pagado_en_kiosco', 'kiosco_venta_id',
+          'deposit_paid_at', 'deposit_payment_id', 'anticipo_en_sucursal',
+          'mercado_pago_id', 'venta_id', 'exento_anticipo', 'exento_codigo', 'exento_por'
         ])
       );
       allow delete: if isStaff() || (
@@ -296,6 +311,13 @@ service cloud.firestore {
       allow create: if isAuthenticated() && isSafeClientCreate();
       allow update: if isAuthenticated() && isSafeClientUpdate();
       allow delete: if isStaff();
+
+      match /notificaciones/{notifId} {
+        allow read: if isAuthenticated();
+        allow update: if isAuthenticated() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+        allow create, delete: if isStaff();
+      }
     }
     match /clients/{document=**} { allow read, write: if isStaff(); } 
 
@@ -323,11 +345,7 @@ service cloud.firestore {
     }
     match /recargas_monedero/{recargaId} {
       allow read: if isAuthenticated();
-      allow create: if isStaff() || (
-        isAuthenticated() &&
-        request.resource.data.get('estado', 'pendiente') == 'pendiente' &&
-        request.resource.data.get('acreditado', false) == false
-      );
+      allow create: if isStaff();
       allow update: if isStaff();
       allow delete: if isGeneralAdmin();
     }
@@ -374,10 +392,19 @@ service cloud.firestore {
     match /ceo_config/{document=**} { allow read, write: if isGeneralAdmin(); }
     match /ceo_propuestas/{document=**} { allow read, write: if isGeneralAdmin(); }
 
-    // 10. Janet Gerencia - Asistente Operativa de Sucursal (Administrador Local / General)
+    // 10. Janeth Gerencia - Asistente Operativa de Sucursal (Administrador Local / General)
     match /gerencia_sesiones/{document=**} { allow read, write: if isAdmin(); }
-    match /gerencia_recordatorios/{document=**} { allow read, write: if isAdmin(); }
+    match /gerencia_recordatorios/{document=**} {
+      allow read, update, delete: if isAdmin();
+      allow create: if isStaff();
+    }
     match /gerencia_propuestas/{document=**} { allow read, write: if isAdmin(); }
+
+    // 11. Reconciliación Nocturna Automática (solo escritura vía Admin SDK / Cron)
+    match /reconciliaciones_diarias/{dateKey} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
 
     // DENY ALL OTHERS BY DEFAULT
   }

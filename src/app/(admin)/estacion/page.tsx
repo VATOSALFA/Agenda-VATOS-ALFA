@@ -3,6 +3,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
+  addDoc,
   collection,
   doc,
   getDoc,
@@ -47,7 +48,12 @@ import {
   X,
 } from 'lucide-react';
 import { auth as firebaseClientAuth, db, functions, httpsCallable } from '@/lib/firebase-client';
-import { getClientWalletBalance } from '@/lib/wallet-config';
+import {
+  DEFAULT_SALDO_PASE_ALFA_CONFIG,
+  getClientWalletBalance,
+  normalizeSaldoPaseAlfaConfig,
+  type SaldoPaseAlfaConfig,
+} from '@/lib/wallet-config';
 import { WalletTopupModal } from '@/components/sales/wallet-topup-modal';
 import { QRScannerModal } from '@/components/qr/qr-scanner-modal';
 import { useAuth } from '@/contexts/firebase-auth-context';
@@ -206,6 +212,7 @@ function EstacionContent() {
   const [nivelesConfig, setNivelesConfig] = useState<any>(null);
   const [coinsConfig, setCoinsConfig] = useState<AlfaCoinsConfig>(DEFAULT_COINS_CONFIG);
   const [decimaConfig, setDecimaConfig] = useState<DecimaCorteConfig>(DEFAULT_DECIMA_CONFIG);
+  const [saldoConfig, setSaldoConfig] = useState<SaldoPaseAlfaConfig>(DEFAULT_SALDO_PASE_ALFA_CONFIG);
   const [targetStampsConfig, setTargetStampsConfig] = useState<number>(10);
 
   // Modal Antifraude para Cancelar / No Asistió (requiere código de 4 dígitos + alerta a cliente en App)
@@ -214,8 +221,17 @@ function EstacionContent() {
   const [noShowAuthCode, setNoShowAuthCode] = useState('');
   const [isSubmittingNoShow, setIsSubmittingNoShow] = useState(false);
 
-  // Modal Mi Caja Individual y Comisiones del Día
+  // Modal Mi Caja Individual y Cierre Express de Turno
   const [isCashDrawerOpen, setIsCashDrawerOpen] = useState(false);
+  const [countedCashInput, setCountedCashInput] = useState('');
+  const [expressCloseNote, setExpressCloseNote] = useState('');
+  const [isSubmittingExpressClose, setIsSubmittingExpressClose] = useState(false);
+  const [lastExpressCloseInfo, setLastExpressCloseInfo] = useState<{
+    folio: string;
+    closedAt: string;
+    diferencia: number;
+    alertTriggered: boolean;
+  } | null>(null);
 
   // Modal Salida Administrativa
   const [isAdminExitOpen, setIsAdminExitOpen] = useState(false);
@@ -236,6 +252,7 @@ function EstacionContent() {
       if (d?.niveles_config) setNivelesConfig(d.niveles_config);
       if (d?.coins_config) setCoinsConfig({ ...DEFAULT_COINS_CONFIG, ...d.coins_config });
       if (d?.decima_config) setDecimaConfig({ ...DEFAULT_DECIMA_CONFIG, ...d.decima_config });
+      if (d?.saldo_pase_alfa_config) setSaldoConfig(normalizeSaldoPaseAlfaConfig(d.saldo_pase_alfa_config));
       if (d?.sellosRequeridos) setTargetStampsConfig(Number(d.sellosRequeridos) || 10);
     });
     return () => unsub();
@@ -402,6 +419,7 @@ function EstacionContent() {
         cardTipsEarned: 0,
         completedCuts: 0,
         netBalanceForBarber: 0,
+        cashAlertThreshold: Math.max(500, Number((currentLocal as any)?.estacionCashAlertThreshold || 2000)),
       };
     }
 
@@ -475,8 +493,123 @@ function EstacionContent() {
       cardTipsEarned: Math.round(cardTipsEarned * 100) / 100,
       completedCuts,
       netBalanceForBarber,
+      cashAlertThreshold: Math.max(500, Number((currentLocal as any)?.estacionCashAlertThreshold || 2000)),
     };
   }, [currentLocal, activeBarber, allServices, allProducts, todayBranchSales, myReservations]);
+
+  useEffect(() => {
+    if (isCashDrawerOpen) {
+      setCountedCashInput(myShiftSummary.physicalDrawerTotal.toFixed(2));
+      setExpressCloseNote('');
+    }
+  }, [isCashDrawerOpen, myShiftSummary.physicalDrawerTotal]);
+
+  const handleSubmitExpressShiftClose = async () => {
+    if (!activeBarber || !currentLocal || isSubmittingExpressClose) return;
+    const parsedCounted = Number(countedCashInput.replace(/[^0-9.]/g, ''));
+    if (isNaN(parsedCounted) || parsedCounted < 0) {
+      toast({
+        variant: 'destructive',
+        title: 'Monto inválido',
+        description: 'Ingresa el efectivo físico contado en tu cajón.',
+      });
+      return;
+    }
+
+    setIsSubmittingExpressClose(true);
+    try {
+      const todayKey = format(currentTime, 'yyyy-MM-dd');
+      const nowLabel = format(currentTime, 'HH:mm');
+      const diferencia = Math.round((parsedCounted - myShiftSummary.physicalDrawerTotal) * 100) / 100;
+      const thresholdExceeded = myShiftSummary.cashCollectedSales >= myShiftSummary.cashAlertThreshold;
+      const discrepancyFlag = Math.abs(diferencia) >= 50;
+      const alertTriggered = thresholdExceeded || discrepancyFlag;
+
+      const folio = `CE-${todayKey.replace(/-/g, '')}-${activeBarber.name.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+
+      await addDoc(collection(db, 'cortes_caja'), {
+        folio,
+        origen: 'estacion_cierre_express',
+        tipo_corte: 'cierre_express_estacion',
+        fecha: todayKey,
+        fecha_corte: serverTimestamp(),
+        local_id: currentLocal.id,
+        local_nombre: currentLocal.name,
+        barbero_id: activeBarber.id,
+        barbero_nombre: activeBarber.name,
+        cajero_nombre: activeBarber.name,
+        fondo_base: myShiftSummary.baseFloat,
+        efectivo_retenido_barbero: myShiftSummary.cashCollectedSales,
+        efectivo_esperado: myShiftSummary.physicalDrawerTotal,
+        efectivo_contado: parsedCounted,
+        diferencia,
+        comisiones_estimadas: myShiftSummary.estimatedCommission,
+        propinas_tarjeta: myShiftSummary.cardTipsEarned,
+        balance_neto_barbero: myShiftSummary.netBalanceForBarber,
+        servicios_atendidos: myShiftSummary.completedCuts,
+        umbral_alerta_efectivo: myShiftSummary.cashAlertThreshold,
+        alerta_ceo_activada: alertTriggered,
+        notas: expressCloseNote.trim() || null,
+        creado_en: serverTimestamp(),
+      });
+
+      await logAuditAction({
+        userId: activeBarber.userId || user?.uid || activeBarber.id,
+        userName: activeBarber.name,
+        userRole: 'Barbero / Estación',
+        action: 'CIERRE_EXPRESS_ESTACION',
+        entityId: folio,
+        details: `Cierre Express ${currentLocal.name}: Contado $${formatMoney(parsedCounted)} vs Esperado $${formatMoney(myShiftSummary.physicalDrawerTotal)} (Dif: $${formatMoney(diferencia)}). Retenido ventas: $${formatMoney(myShiftSummary.cashCollectedSales)}.`,
+        localId: currentLocal.id,
+        severity: alertTriggered ? 'warning' : 'info',
+      });
+
+      if (alertTriggered) {
+        const alertReasons: string[] = [];
+        if (thresholdExceeded) {
+          alertReasons.push(
+            `efectivo retenido en estación ($${formatMoney(myShiftSummary.cashCollectedSales)}) superó el umbral de $${formatMoney(myShiftSummary.cashAlertThreshold)}`
+          );
+        }
+        if (discrepancyFlag) {
+          alertReasons.push(`diferencia en arqueo físico de $${formatMoney(diferencia)}`);
+        }
+        await addDoc(collection(db, 'gerencia_recordatorios'), {
+          categoria: 'operacion_general',
+          prioridad: 'alta',
+          titulo: `Alerta Cierre Express — ${activeBarber.name} (${currentLocal.name})`,
+          detalle: `Cierre Express ${folio}: ${alertReasons.join(' y ')}. Esperado en cajón: $${formatMoney(myShiftSummary.physicalDrawerTotal)} MXN | Contado: $${formatMoney(parsedCounted)} MXN.`,
+          origen: 'Alerta Automática Estación / CEO',
+          local_id: currentLocal.id,
+          barbero_id: activeBarber.id,
+          completado: false,
+          creado_en: serverTimestamp(),
+        });
+      }
+
+      setLastExpressCloseInfo({
+        folio,
+        closedAt: nowLabel,
+        diferencia,
+        alertTriggered,
+      });
+      playSmartChime('payment_ok');
+      toast({
+        title: `Cierre Express registrado (${folio})`,
+        description: alertTriggered
+          ? 'Tu arqueo fue guardado y se notificó automáticamente a Dirección / Gerencia.'
+          : 'Tu arqueo de estación quedó conciliado correctamente.',
+      });
+    } catch (err: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Error en Cierre Express',
+        description: err?.message || 'No se pudo registrar el cierre de turno.',
+      });
+    } finally {
+      setIsSubmittingExpressClose(false);
+    }
+  };
 
   // Desbloqueo de Estación con PIN de 4 dígitos (o Código Admin si aún no tiene PIN configurado)
   const handleUnlockBarberStation = async () => {
@@ -681,7 +814,10 @@ function EstacionContent() {
     if (!activeManageClient || !activeManageClientTier) return false;
     if (activeManageClientTier.tierId !== 'vip') return false;
     const currentMonthKey = format(currentTime, 'yyyy-MM');
-    return (activeManageClient as any).ultimo_mes_cortesia_vip !== currentMonthKey;
+    const lastVipMonth =
+      (activeManageClient as any).ultimo_canje_cortesia_vip_mes ||
+      (activeManageClient as any).ultimo_mes_cortesia_vip;
+    return lastVipMonth !== currentMonthKey;
   }, [activeManageClient, activeManageClientTier, currentTime]);
 
   const handleToggleStationVipCourtesy = () => {
@@ -806,6 +942,11 @@ function EstacionContent() {
       }
 
       if (bId === 'decimo_corte' || bId === 'corte_gratis') {
+        const allowCombo = decimaConfig.solo_corte_individual === false;
+        const fixedCap =
+          decimaConfig.cobertura_tipo === 'monto_fijo' && Number(decimaConfig.cobertura_monto) > 0
+            ? Number(decimaConfig.cobertura_monto)
+            : 0;
         let applied = false;
         const nextItems = draftItems.map((it) => {
           if (applied || it.pagado_en_kiosco || it.tipo !== 'servicio') return it;
@@ -817,15 +958,16 @@ function EstacionContent() {
             cat.includes('paquete') ||
             nm.includes('paquete') ||
             nm.includes('ritual');
-          if (isPkg || !nm.includes('corte') || nm.includes('barba')) return it;
+          if (!allowCombo && (isPkg || !nm.includes('corte') || nm.includes('barba'))) return it;
           applied = true;
+          const discountAmt = fixedCap > 0 ? Math.min(it.precio, fixedCap) : it.precio;
           return {
             ...it,
             freeCutDiscountApplied: true,
             descuento: {
-              valor: it.precio,
+              valor: discountAmt,
               tipo: 'monto' as const,
-              monto: it.precio,
+              monto: discountAmt,
             },
           };
         });
@@ -851,12 +993,12 @@ function EstacionContent() {
 
       if (bId === 'regalo_cumpleanos' || String(benefitRedeemed.folio || '').includes('CUMPLE')) {
         const chosenOpt = benefitRedeemed.birthdayOption;
+        const targetItemId = chosenOpt?.targetItemId || chosenOpt?.servicioId;
         if (!chosenOpt || chosenOpt.tipo === 'servicio_gratis') {
           let applied = false;
-          const targetSrvId = chosenOpt?.servicioId;
           const nextItems = draftItems.map((it) => {
             if (applied || it.pagado_en_kiosco || it.tipo !== 'servicio') return it;
-            if (targetSrvId && it.id !== targetSrvId) return it;
+            if (targetItemId && it.id !== targetItemId) return it;
             applied = true;
             return {
               ...it,
@@ -887,8 +1029,51 @@ function EstacionContent() {
           } else {
             setDraftItems(nextItems);
           }
+        } else if (chosenOpt.tipo === 'descuento_servicio') {
+          const pct = Math.max(1, Math.min(100, Number(chosenOpt.descuentoPct || 25)));
+          const cap = Number(chosenOpt.topeMonto || 0);
+          let applied = false;
+          const nextItems = draftItems.map((it) => {
+            if (applied || it.pagado_en_kiosco || it.tipo !== 'servicio') return it;
+            if (targetItemId && it.id !== targetItemId) return it;
+            applied = true;
+            const rawDisc = Math.round(it.precio * (pct / 100) * 100) / 100;
+            const finalDisc = cap > 0 ? Math.min(rawDisc, cap) : rawDisc;
+            return {
+              ...it,
+              birthdayDiscountApplied: true,
+              descuento: {
+                valor: finalDisc,
+                tipo: 'monto' as const,
+                monto: finalDisc,
+              },
+            };
+          });
+          setDraftItems(nextItems);
+        } else if (chosenOpt.tipo === 'producto_gratis') {
+          const cap = Number(chosenOpt.topeMonto || 0);
+          let applied = false;
+          const nextItems = draftItems.map((it) => {
+            if (applied || it.pagado_en_kiosco || it.tipo !== 'producto') return it;
+            if (targetItemId && it.id !== targetItemId) return it;
+            applied = true;
+            const finalDisc = cap > 0 ? Math.min(it.precio, cap) : it.precio;
+            return {
+              ...it,
+              birthdayDiscountApplied: true,
+              descuento: {
+                valor: finalDisc,
+                tipo: 'monto' as const,
+                monto: finalDisc,
+              },
+            };
+          });
+          setDraftItems(nextItems);
         }
-        setAppliedStationBenefit(benefitRedeemed);
+        setAppliedStationBenefit({
+          ...benefitRedeemed,
+          ...(chosenOpt?.id ? { birthdayOptionId: chosenOpt.id } : {}),
+        });
         playSmartChime('payment_ok');
         toast({
           title: '🎂 Regalo de Cumpleaños Aplicado',
@@ -1033,8 +1218,12 @@ function EstacionContent() {
 
     const allTotals = getSmartCartTotals(draftItems);
     const fullSubtotal = allTotals.netTotal;
+    // Solo tratar como pagado en Kiosco si realmente existe kiosco_venta_id (o ítems marcados pagado_en_kiosco).
+    // Si la cita fue 100% prepagada desde la App (pago_estado === 'Pagado' SIN kiosco_venta_id), se evalúa
+    // en el bloque inferior usando paidDeposit para evitar cobrar doble el corte original y permitir extras limpios.
+    const hasKioskPaidItems = draftItems.some((i) => Boolean(i.pagado_en_kiosco));
     const wasOriginalPaidAtKiosk = Boolean(
-      selectedResForManage.pago_estado === 'Pagado' || selectedResForManage.kiosco_venta_id
+      selectedResForManage.kiosco_venta_id || (selectedResForManage.pago_estado === 'Pagado' && hasKioskPaidItems)
     );
 
     if (wasOriginalPaidAtKiosk) {
@@ -1098,19 +1287,20 @@ function EstacionContent() {
     );
   }, [activeManageClient, coinsConfig.activo]);
 
-  const stationMinCoinsRequired = Math.max(1, Number(coinsConfig.minimo_canje_coins || 100));
+  const stationMinCoinsRequired = Math.max(0, Number(coinsConfig.minimo_canje_coins ?? 0));
 
   const stationCoinsRedemption = useMemo(() => {
     if (
       !useStationAlfaCoins ||
       coinsConfig.activo === false ||
+      stationClientCoins <= 0 ||
       stationClientCoins < stationMinCoinsRequired ||
       manageFinancials.pendingToCollect <= 0
     ) {
       return { coinsUsed: 0, discountMxn: 0 };
     }
     const coinVal = Number(activeManageClientTier?.coinValue || 0.03);
-    const maxPct = Math.min(100, Math.max(1, Number(coinsConfig.tope_descuento_pct || 50)));
+    const maxPct = Math.min(100, Math.max(1, Number(coinsConfig.tope_descuento_pct ?? 100)));
     const targetItems = manageFinancials.wasOriginalPaidAtKiosk
       ? manageFinancials.unpaidItems
       : draftItems;
@@ -1140,6 +1330,7 @@ function EstacionContent() {
     stationMinCoinsRequired,
     manageFinancials,
     draftItems,
+    activeManageClientTier,
   ]);
 
   const clientWalletAvailable = useMemo(() => {
@@ -1148,17 +1339,27 @@ function EstacionContent() {
   }, [activeManageClient]);
 
   const walletAmountToApply = useMemo(() => {
+    if (saldoConfig.activo === false) return 0;
     if (!useClientWallet || clientWalletAvailable <= 0) return 0;
     const pendingAfterCoins = Math.max(
       0,
       Math.round((manageFinancials.pendingToCollect - stationCoinsRedemption.discountMxn) * 100) / 100
     );
-    return Math.max(0, Math.min(clientWalletAvailable, pendingAfterCoins));
+    let maxEligible = pendingAfterCoins;
+    if (saldoConfig.aplicable_en === 'servicios') {
+      const servicesUnpaidNet = draftItems
+        .filter((it) => !it.pagado_en_kiosco && it.tipo !== 'producto')
+        .reduce((acc, it) => acc + getSmartCartItemPricing(it).net, 0);
+      maxEligible = Math.min(pendingAfterCoins, Math.max(0, Math.round(servicesUnpaidNet * 100) / 100));
+    }
+    return Math.max(0, Math.min(clientWalletAvailable, maxEligible));
   }, [
+    saldoConfig,
     useClientWallet,
     clientWalletAvailable,
     manageFinancials.pendingToCollect,
     stationCoinsRedemption.discountMxn,
+    draftItems,
   ]);
 
   const remainingAfterWallet = useMemo(() => {
@@ -1178,19 +1379,46 @@ function EstacionContent() {
     return tipAmount;
   }, [showCustomTip, customTipStr, tipAmount]);
 
-  // Cerrar cita que YA fue pagada en su totalidad en el Kiosco (sin extras ni canjes nuevos pendientes)
+  // Cerrar cita que YA fue pagada en su totalidad en el Kiosco o Prepagada 100% desde la App (sin extras ni canjes nuevos pendientes)
   const handleCompleteAlreadyPaidReservation = async () => {
     if (!selectedResForManage || !activeBarber || !currentLocal) return;
     setIsSubmittingSale(true);
     try {
-      await updateDoc(doc(db, 'reservas', selectedResForManage.id), {
-        estado: 'Asiste',
-        hora_fin_atencion: serverTimestamp(),
-      });
-
       const clientObj =
         clients.find((c) => c.id === selectedResForManage.cliente_id) ||
         selectedResForManage.customer;
+
+      const isPrepaidOnlineWithoutKioskLoyalty =
+        !selectedResForManage.kiosco_venta_id &&
+        !(selectedResForManage as any).lealtad_acreditada_estacion;
+
+      await updateDoc(doc(db, 'reservas', selectedResForManage.id), {
+        estado: 'Asiste',
+        hora_fin_atencion: serverTimestamp(),
+        ...(isPrepaidOnlineWithoutKioskLoyalty ? { lealtad_acreditada_estacion: true } : {}),
+      });
+
+      // Si fue prepagada 100% en línea/App (no pasó por checkout de Kiosco), acreditar sellos y Alfa Coins al concluir la atención
+      if (isPrepaidOnlineWithoutKioskLoyalty && clientObj) {
+        const prepaidSaleId = String(
+          (selectedResForManage as any).deposit_payment_id || `deposit_${selectedResForManage.id}`
+        );
+        await finalizeSmartSaleLoyalty({
+          db,
+          client: clientObj as Client,
+          cartItems: draftItems,
+          saleTotal: 0,
+          anticipoPagado: manageFinancials.paidPreviously,
+          walletAmountUsed: Number((selectedResForManage as any).pagado_con_monedero || 0),
+          alfaCoinsToUse: 0,
+          pointsDiscount: 0,
+          appliedBenefit: appliedStationBenefit,
+          vipMonthlyCourtesyApplied: false,
+          localName: currentLocal.name,
+          saleId: prepaidSaleId,
+          allServices,
+        }).catch((lErr) => console.warn('[Estacion] Error acreditando lealtad en cita prepagada:', lErr));
+      }
 
       if (clientObj) {
         await sendJanethAppNotification({
@@ -1376,6 +1604,7 @@ function EstacionContent() {
       }
 
       setIsSubmittingSale(true);
+      let createdSaleId: string | null = null;
       try {
         const totalOnTerminal =
           Math.round((remainingAfterWallet + effectiveStationTip) * 100) / 100;
@@ -1403,6 +1632,7 @@ function EstacionContent() {
           allServices,
         });
 
+        createdSaleId = saleId;
         setWaitingTerminalSaleId(saleId);
 
         const createPayment = httpsCallable(functions, 'createPointPayment');
@@ -1527,8 +1757,9 @@ function EstacionContent() {
 
         terminalUnsubRef.current = unsub;
       } catch (err: any) {
-        if (waitingTerminalSaleId) {
-          await revertPendingSmartTerminalSale(db, waitingTerminalSaleId);
+        const saleToRevert = createdSaleId || waitingTerminalSaleId;
+        if (saleToRevert) {
+          await revertPendingSmartTerminalSale(db, saleToRevert);
           setWaitingTerminalSaleId(null);
         }
         setIsSubmittingSale(false);
@@ -1994,9 +2225,14 @@ function EstacionContent() {
                   variant="outline"
                   size="sm"
                   onClick={() => setIsCashDrawerOpen(true)}
-                  className="h-8 px-2.5 rounded-lg border-blue-500/40 bg-[#141e38] text-white text-xs font-semibold gap-1.5 font-sans"
+                  className={cn(
+                    'h-8 px-2.5 rounded-lg text-white text-xs font-semibold gap-1.5 font-sans',
+                    myShiftSummary.cashCollectedSales >= myShiftSummary.cashAlertThreshold
+                      ? 'border-red-500/50 bg-red-950/40'
+                      : 'border-blue-500/40 bg-[#141e38]'
+                  )}
                 >
-                  <Wallet className="h-3.5 w-3.5 text-blue-400" />
+                  <Wallet className={cn('h-3.5 w-3.5', myShiftSummary.cashCollectedSales >= myShiftSummary.cashAlertThreshold ? 'text-red-400' : 'text-blue-400')} />
                   <span>Mi Caja: ${formatMoney(myShiftSummary.cashCollectedSales)}</span>
                 </Button>
 
@@ -2971,7 +3207,7 @@ function EstacionContent() {
                 )}
 
               {/* Tarjeta de Saldo Pase Alfa del Cliente */}
-              {activeManageClient && isClientWithApp(activeManageClient) && (
+              {saldoConfig.activo !== false && activeManageClient && isClientWithApp(activeManageClient) && (
                 <div className="rounded-xl border border-blue-500/40 bg-blue-600/10 p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -3350,86 +3586,193 @@ function EstacionContent() {
         </DialogContent>
       </Dialog>
 
-      {/* ==================== MODAL MI CAJA INDIVIDUAL Y COMISIONES DE HOY ==================== */}
+      {/* ==================== MODAL MI CAJA INDIVIDUAL Y CIERRE EXPRESS DE TURNO ==================== */}
       <Dialog open={isCashDrawerOpen} onOpenChange={setIsCashDrawerOpen}>
         <DialogContent
           hideCloseButton={true}
-          className="max-w-md p-0 overflow-hidden rounded-2xl border-2 border-blue-500 bg-[#10172b] text-white shadow-2xl"
+          className="sm:max-w-3xl lg:max-w-4xl p-0 overflow-hidden rounded-2xl border-2 border-blue-500 bg-[#10172b] text-white shadow-2xl"
         >
           <div className="relative overflow-hidden bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] p-4 border-b border-slate-800 flex items-center justify-between">
             <div className="header-light-beam absolute inset-0 pointer-events-none" />
             <div className="relative z-10 flex items-center gap-2.5">
-              <Wallet className="h-5 w-5 text-blue-400" />
+              <Wallet className="h-5 w-5 text-slate-300" />
               <div>
                 <DialogTitle className="text-base font-bold text-white">
-                  Mi Caja de Estación — {activeBarber?.name}
+                  Mi Caja y Cierre Express — {activeBarber?.name}
                 </DialogTitle>
                 <DialogDescription className="text-xs text-slate-300">
-                  Resumen individual en tiempo real (Hoy)
+                  Conciliación individual de efectivo retenido, comisiones y arqueo rápido del turno
                 </DialogDescription>
               </div>
             </div>
             <button
               type="button"
               onClick={() => setIsCashDrawerOpen(false)}
-              className="relative z-10 h-8 w-8 rounded-lg text-slate-400 hover:text-white flex items-center justify-center"
+              className="relative z-10 h-8 w-8 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 flex items-center justify-center"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          <div className="p-5 space-y-3.5 font-sans">
-            <div className="rounded-xl border border-slate-800 bg-[#0b1222] p-3.5 space-y-2 text-xs">
-              <div className="flex justify-between text-slate-300">
-                <span>Fondo fijo base bajo llave:</span>
-                <span className="font-semibold text-white">${formatMoney(myShiftSummary.baseFloat)}</span>
-              </div>
-              <div className="flex justify-between text-slate-300">
-                <span>(+) Efectivo de ventas cobrado hoy:</span>
-                <span className="font-semibold text-white">
-                  ${formatMoney(myShiftSummary.cashCollectedSales)}
-                </span>
-              </div>
-              <div className="flex justify-between text-sm font-bold text-blue-300 pt-2 border-t border-slate-800">
-                <span>Efectivo físico que debe haber en tu cajón:</span>
-                <span>${formatMoney(myShiftSummary.physicalDrawerTotal)} MXN</span>
-              </div>
-            </div>
+          <div className="p-4 sm:p-5 font-sans space-y-3.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {/* Columna Izquierda: Arqueo y Comisiones */}
+              <div className="space-y-3">
+                <div className="rounded-xl border border-slate-800 bg-[#0b1222] p-3.5 space-y-2 text-xs">
+                  <div className="flex justify-between text-slate-300">
+                    <span>Fondo fijo base bajo llave:</span>
+                    <span className="font-semibold text-white">${formatMoney(myShiftSummary.baseFloat)} MXN</span>
+                  </div>
+                  <div className="flex justify-between text-slate-300">
+                    <span>(+) Efectivo de ventas cobrado hoy ({myShiftSummary.completedCuts} citas):</span>
+                    <span className="font-semibold text-white">
+                      ${formatMoney(myShiftSummary.cashCollectedSales)} MXN
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-sm font-bold text-blue-400 pt-2 border-t border-slate-800">
+                    <span>Efectivo físico esperado en cajón:</span>
+                    <span>${formatMoney(myShiftSummary.physicalDrawerTotal)} MXN</span>
+                  </div>
+                </div>
 
-            <div className="rounded-xl border border-slate-800 bg-[#0b1222] p-3.5 space-y-2 text-xs">
-              <div className="flex justify-between text-slate-300">
-                <span>Comisiones generadas hoy:</span>
-                <span className="font-semibold text-white">
-                  ${formatMoney(myShiftSummary.estimatedCommission)}
-                </span>
+                <div className="rounded-xl border border-slate-800 bg-[#0b1222] p-3.5 space-y-2 text-xs">
+                  <div className="flex justify-between text-slate-300">
+                    <span>Comisiones generadas hoy:</span>
+                    <span className="font-semibold text-white">
+                      ${formatMoney(myShiftSummary.estimatedCommission)} MXN
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-300">
+                    <span>(+) Propinas en tarjeta hoy:</span>
+                    <span className="font-semibold text-white">
+                      ${formatMoney(myShiftSummary.cardTipsEarned)} MXN
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-400">
+                    <span>(-) Efectivo ya en tu estación (a descontar):</span>
+                    <span>-${formatMoney(myShiftSummary.cashCollectedSales)} MXN</span>
+                  </div>
+                  <div className="flex justify-between text-sm font-bold pt-2 border-t border-slate-800">
+                    <span className="text-white">Balance neto hoy:</span>
+                    <span
+                      className={cn(
+                        myShiftSummary.netBalanceForBarber >= 0 ? 'text-blue-400' : 'text-red-400'
+                      )}
+                    >
+                      {myShiftSummary.netBalanceForBarber >= 0
+                        ? `+$${formatMoney(myShiftSummary.netBalanceForBarber)} a tu favor`
+                        : `-$${formatMoney(Math.abs(myShiftSummary.netBalanceForBarber))} por entregar`}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <div className="flex justify-between text-slate-300">
-                <span>(+) Propinas en tarjeta hoy:</span>
-                <span className="font-semibold text-white">
-                  ${formatMoney(myShiftSummary.cardTipsEarned)}
-                </span>
-              </div>
-              <div className="flex justify-between text-slate-400">
-                <span>(-) Efectivo ya en tu estación (a descontar):</span>
-                <span>-${formatMoney(myShiftSummary.cashCollectedSales)}</span>
-              </div>
-              <div className="flex justify-between text-sm font-bold pt-2 border-t border-slate-800">
-                <span className="text-white">Balance neto hoy:</span>
-                <span
-                  className={cn(
-                    myShiftSummary.netBalanceForBarber >= 0 ? 'text-blue-400' : 'text-red-400'
+
+              {/* Columna Derecha: Cierre Express */}
+              <div className="rounded-xl border border-slate-800 bg-[#0b1222] p-3.5 space-y-3 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                      Cierre Express de Turno
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-400">
+                      Umbral alerta CEO: ${formatMoney(myShiftSummary.cashAlertThreshold)}
+                    </span>
+                  </div>
+
+                  {myShiftSummary.cashCollectedSales >= myShiftSummary.cashAlertThreshold && (
+                    <div className="rounded-lg border border-red-500/30 bg-red-950/30 p-2.5 flex items-start gap-2 text-[11px] text-red-200">
+                      <ShieldAlert className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                      <span>
+                        Retención de efectivo superior al umbral (${formatMoney(myShiftSummary.cashAlertThreshold)} MXN). Al cerrar el turno se notificará a Dirección / Gerencia.
+                      </span>
+                    </div>
                   )}
-                >
-                  {myShiftSummary.netBalanceForBarber >= 0
-                    ? `+$${formatMoney(myShiftSummary.netBalanceForBarber)} a tu favor`
-                    : `-$${formatMoney(Math.abs(myShiftSummary.netBalanceForBarber))} por entregar`}
-                </span>
+
+                  <div className="space-y-1">
+                    <Label className="text-xs text-slate-300 font-medium">
+                      Efectivo físico contado en cajón (MXN)
+                    </Label>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={countedCashInput}
+                      onChange={(e) => setCountedCashInput(e.target.value)}
+                      className="h-9 bg-[#10172b] border-slate-700 text-white text-sm font-semibold font-sans"
+                      placeholder={myShiftSummary.physicalDrawerTotal.toFixed(2)}
+                    />
+                  </div>
+
+                  {(() => {
+                    const counted = Number(countedCashInput || 0);
+                    const diff = Math.round((counted - myShiftSummary.physicalDrawerTotal) * 100) / 100;
+                    const isMatched = Math.abs(diff) < 1;
+                    return (
+                      <div className="flex items-center justify-between text-xs px-2.5 py-2 rounded-lg bg-[#10172b] border border-slate-800">
+                        <span className="text-slate-400">Diferencia vs esperado:</span>
+                        <span className={cn('font-semibold', isMatched ? 'text-blue-400' : 'text-red-400')}>
+                          {diff >= 0 ? `+$${formatMoney(diff)}` : `-$${formatMoney(Math.abs(diff))}`} MXN
+                        </span>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="space-y-1">
+                    <Label className="text-xs text-slate-300 font-medium">Notas del turno (opcional)</Label>
+                    <Input
+                      type="text"
+                      value={expressCloseNote}
+                      onChange={(e) => setExpressCloseNote(e.target.value)}
+                      className="h-9 bg-[#10172b] border-slate-700 text-white text-xs font-sans"
+                      placeholder="Ej. Sobres en caja fuerte o cambio entregado"
+                    />
+                  </div>
+                </div>
+
+                {lastExpressCloseInfo && (
+                  <div className="rounded-lg border border-blue-500/40 bg-blue-950/30 p-2.5 text-[11px] text-slate-200 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-blue-400 shrink-0" />
+                      <span>
+                        Último cierre: <strong className="font-mono">{lastExpressCloseInfo.folio}</strong> ({lastExpressCloseInfo.closedAt} hrs)
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Tu fondo fijo de ${formatMoney(myShiftSummary.baseFloat)} permanece siempre en tu estación para dar cambio. Todo el efectivo de ventas cobrado se descuenta automáticamente en tu pago semanal de nómina.
-            </p>
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-slate-800">
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Fondo fijo base: ${formatMoney(myShiftSummary.baseFloat)} MXN. El efectivo retenido se descuenta automáticamente en tu liquidación de nómina.
+              </p>
+              <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setIsCashDrawerOpen(false)}
+                  className="text-slate-300 hover:text-white"
+                >
+                  Cerrar
+                </Button>
+                <Button
+                  type="button"
+                  variant="alfa"
+                  size="sm"
+                  disabled={isSubmittingExpressClose}
+                  onClick={handleSubmitExpressShiftClose}
+                  className="gap-1.5"
+                >
+                  {isSubmittingExpressClose ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  <span>Confirmar Cierre Express</span>
+                </Button>
+              </div>
+            </div>
           </div>
         </DialogContent>
       </Dialog>

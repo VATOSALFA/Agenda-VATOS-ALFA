@@ -13,9 +13,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { useFirestoreQuery } from '@/hooks/use-firestore';
+import { useFirestoreQuery, useFirestoreConditional } from '@/hooks/use-firestore';
 import type { Sale, Egreso, Profesional, Service, Product, User, IngresoManual } from '@/lib/types';
-import { where, Timestamp, doc, deleteDoc, onSnapshot, setDoc, getDoc, updateDoc, collection } from 'firebase/firestore';
+import { where, Timestamp, doc, deleteDoc, onSnapshot, setDoc, getDoc, updateDoc, collection, writeBatch } from 'firebase/firestore';
+import { appendCommissionRevertToBatch } from '@/lib/commission-revert';
 import { Badge } from '@/components/ui/badge';
 import { db } from '@/lib/firebase-client';
 import { startOfMonth, endOfMonth, format, isValid } from 'date-fns';
@@ -311,14 +312,52 @@ export default function FinanzasMensualesPage() {
         ]
     }, [startDate, endDate]);
 
-    const { data: sales, loading: salesLoading } = useFirestoreQuery<Sale>('ventas', `sales-${monthName}-${selectedYear}-${queryKey}`, ...salesQueryConstraints);
-    const { data: egresos, loading: egresosLoading } = useFirestoreQuery<Egreso>('egresos', `egresos-${monthName}-${selectedYear}-${queryKey}`, ...egresosQueryConstraints);
-    const { data: incomesManual, loading: incomesManualLoading } = useFirestoreQuery<IngresoManual>('ingresos_manuales', `incomes-${monthName}-${selectedYear}-${queryKey}`, ...incomesManualQueryConstraints);
+    const currentMonthIdx = new Date().getMonth();
+    const isLiveCurrentMonth = selectedYear === currentYear && monthNumber === currentMonthIdx;
+
+    const { data: rawSales, loading: salesLoading } = useFirestoreConditional<Sale>(
+        'ventas',
+        isLiveCurrentMonth,
+        `sales-${monthName}-${selectedYear}-${isLiveCurrentMonth ? 0 : queryKey}`,
+        ...salesQueryConstraints
+    );
+    const sales = useMemo(() => {
+        return (rawSales || []).filter((s: any) => {
+            if (!s) return false;
+            if (s.pago_estado === 'Pendiente' || s.pago_estado === 'pendiente' || s.estado_venta === 'cancelada') {
+                return false;
+            }
+            const isWalletTopup =
+                s.tipo === 'recarga_monedero' ||
+                s.tipo_venta === 'recarga_monedero' ||
+                Boolean(s.is_wallet_topup) ||
+                Boolean(s.lealtad_aplicada?.is_wallet_topup) ||
+                (typeof s.id === 'string' && s.id.startsWith('topup_')) ||
+                (Array.isArray(s.items) && s.items.some((i: any) => i.id === 'recarga_saldo_pase_alfa' || i.tipo === 'recarga_monedero'));
+            return !isWalletTopup;
+        });
+    }, [rawSales]);
+    const { data: egresos, loading: egresosLoading } = useFirestoreConditional<Egreso>(
+        'egresos',
+        isLiveCurrentMonth,
+        `egresos-${monthName}-${selectedYear}-${isLiveCurrentMonth ? 0 : queryKey}`,
+        ...egresosQueryConstraints
+    );
+    const { data: incomesManual, loading: incomesManualLoading } = useFirestoreConditional<IngresoManual>(
+        'ingresos_manuales',
+        isLiveCurrentMonth,
+        `incomes-${monthName}-${selectedYear}-${isLiveCurrentMonth ? 0 : queryKey}`,
+        ...incomesManualQueryConstraints
+    );
     const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales');
     const { data: services, loading: servicesLoading } = useFirestoreQuery<Service>('servicios');
     const { data: products, loading: productsLoading } = useFirestoreQuery<Product>('productos');
     const { data: users, loading: usersLoading } = useFirestoreQuery<User>('usuarios');
-    const { data: liquidaciones, loading: liquidacionesLoading } = useFirestoreQuery<any>(`finanzas_mensuales/${monthName.toLowerCase()}_${selectedYear}/liquidaciones_admin`, `liq-${monthName}-${selectedYear}-${queryKey}`);
+    const { data: liquidaciones, loading: liquidacionesLoading } = useFirestoreConditional<any>(
+        `finanzas_mensuales/${monthName.toLowerCase()}_${selectedYear}/liquidaciones_admin`,
+        isLiveCurrentMonth,
+        `liq-${monthName}-${selectedYear}-${isLiveCurrentMonth ? 0 : queryKey}`
+    );
 
 
     const [isEgresoModalOpen, setIsEgresoModalOpen] = useState(false);
@@ -351,42 +390,54 @@ export default function FinanzasMensualesPage() {
         const groupedByDay = sales.reduce((acc, sale) => {
             const saleDate = format(sale.fecha_hora_venta.toDate(), 'yyyy-MM-dd');
             if (!acc[saleDate]) {
-                acc[saleDate] = { fecha: saleDate, efectivo: 0, tarjeta: 0, transferencia: 0, pagos_en_linea: 0, deposito: 0, total: 0 };
+                acc[saleDate] = { fecha: saleDate, efectivo: 0, tarjeta: 0, transferencia: 0, pagos_en_linea: 0, monedero: 0, deposito: 0, total: 0 };
             }
 
-            const realPaid = (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < sale.total)
-                ? sale.monto_pagado_real
-                : (sale.total || 0);
+            const saleTotal = Number(sale.total || 0);
+            const walletPaid = Math.max(0, Number((sale as any).pago_monedero ?? sale.detalle_pago_combinado?.monedero ?? 0));
+            const cashDigitalPaid = (sale.pago_estado === 'deposit_paid' || (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < saleTotal))
+                ? Number(sale.monto_pagado_real || 0)
+                : (walletPaid > 0 && sale.monto_pagado_real !== undefined ? Number(sale.monto_pagado_real || 0) : saleTotal);
+            const realPaid = (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < saleTotal)
+                ? cashDigitalPaid + walletPaid
+                : cashDigitalPaid;
 
             const metodoPago = sale.metodo_pago;
 
-            if (metodoPago === 'mercadopago') {
-                acc[saleDate].pagos_en_linea += realPaid;
-                acc[saleDate].deposito += realPaid;
+            if (metodoPago === 'monedero' || (metodoPago as string) === 'saldo_pase_alfa') {
+                acc[saleDate].monedero += realPaid;
+            } else if (metodoPago === 'mercadopago') {
+                acc[saleDate].pagos_en_linea += cashDigitalPaid;
+                acc[saleDate].deposito += cashDigitalPaid;
+                if (walletPaid > 0) acc[saleDate].monedero += walletPaid;
             } else if (metodoPago === 'efectivo') {
-                acc[saleDate].efectivo += realPaid;
+                acc[saleDate].efectivo += cashDigitalPaid;
+                if (walletPaid > 0) acc[saleDate].monedero += walletPaid;
             } else if (metodoPago === 'tarjeta') {
-                acc[saleDate].tarjeta += realPaid;
-                acc[saleDate].deposito += realPaid;
+                acc[saleDate].tarjeta += cashDigitalPaid;
+                acc[saleDate].deposito += cashDigitalPaid;
+                if (walletPaid > 0) acc[saleDate].monedero += walletPaid;
             } else if (metodoPago === 'transferencia') {
-                acc[saleDate].transferencia += realPaid;
-                acc[saleDate].deposito += realPaid;
+                acc[saleDate].transferencia += cashDigitalPaid;
+                acc[saleDate].deposito += cashDigitalPaid;
+                if (walletPaid > 0) acc[saleDate].monedero += walletPaid;
             } else if (metodoPago === 'combinado' && sale.detalle_pago_combinado) {
                 const ce = sale.detalle_pago_combinado.efectivo || 0;
                 const ct = sale.detalle_pago_combinado.tarjeta || 0;
                 const ctr = sale.detalle_pago_combinado.transferencia || 0;
                 const co = sale.detalle_pago_combinado.pagos_en_linea || 0;
+                const cm = Number((sale.detalle_pago_combinado as any).monedero ?? walletPaid ?? 0);
                 const csum = ce + ct + ctr + co;
 
-                if (csum > realPaid && sale.propina && Math.abs(csum - (realPaid + sale.propina)) < 0.05) {
+                if (csum > cashDigitalPaid && sale.propina && Math.abs(csum - (cashDigitalPaid + sale.propina)) < 0.05) {
                     const pMetodo = (sale as any).propina_metodo;
                     let adjE = ce, adjT = ct, adjTr = ctr, adjO = co;
                     if (pMetodo === 'tarjeta') adjT = Math.max(0, ct - sale.propina);
                     else if (pMetodo === 'efectivo') adjE = Math.max(0, ce - sale.propina);
                     else if (pMetodo === 'transferencia') adjTr = Math.max(0, ctr - sale.propina);
                     else if (pMetodo === 'mercadopago' || pMetodo === 'en_linea') adjO = Math.max(0, co - sale.propina);
-                    else {
-                        const f = realPaid / csum;
+                    else if (csum > 0) {
+                        const f = cashDigitalPaid / csum;
                         adjE = ce * f; adjT = ct * f; adjTr = ctr * f; adjO = co * f;
                     }
                     acc[saleDate].efectivo += adjE;
@@ -401,14 +452,17 @@ export default function FinanzasMensualesPage() {
                     acc[saleDate].pagos_en_linea += co;
                     acc[saleDate].deposito += ct + ctr + co;
                 }
+                acc[saleDate].monedero += cm;
             } else if (sale.pago_estado === 'deposit_paid') {
-                acc[saleDate].pagos_en_linea += realPaid;
-                acc[saleDate].deposito += realPaid;
+                acc[saleDate].pagos_en_linea += cashDigitalPaid;
+                acc[saleDate].deposito += cashDigitalPaid;
+            } else if (walletPaid > 0) {
+                acc[saleDate].monedero += walletPaid;
             }
 
             acc[saleDate].total += realPaid;
             return acc;
-        }, {} as Record<string, { fecha: string; efectivo: number; tarjeta: number; transferencia: number; pagos_en_linea: number; deposito: number; total: number }>);
+        }, {} as Record<string, { fecha: string; efectivo: number; tarjeta: number; transferencia: number; pagos_en_linea: number; monedero: number; deposito: number; total: number }>);
 
         return Object.values(groupedByDay).sort((a, b) => {
             const { key, direction } = ingresosSortConfig;
@@ -891,9 +945,13 @@ export default function FinanzasMensualesPage() {
         let total = 0;
         sales.forEach(sale => {
             const saleTotal = sale.total || 0;
-            const realPaid = (sale.pago_estado === 'deposit_paid' || (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < saleTotal))
+            const walletPaid = Math.max(0, Number((sale as any).pago_monedero ?? sale.detalle_pago_combinado?.monedero ?? 0));
+            const cashDigitalPaid = (sale.pago_estado === 'deposit_paid' || (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < saleTotal))
                 ? (sale.monto_pagado_real || 0)
-                : saleTotal;
+                : (walletPaid > 0 && sale.monto_pagado_real !== undefined ? (sale.monto_pagado_real || 0) : saleTotal);
+            const realPaid = (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < saleTotal)
+                ? cashDigitalPaid + walletPaid
+                : cashDigitalPaid;
 
             const computedSubtotal = sale.subtotal || sale.items?.reduce((sum, it) => sum + (it.subtotal ?? (((it.precio || 0) * (it.cantidad || 1)))), 0) || realPaid || 1;
 
@@ -924,9 +982,13 @@ export default function FinanzasMensualesPage() {
 
         sales.forEach(sale => {
             const saleTotal = sale.total || 0;
-            const realPaid = (sale.pago_estado === 'deposit_paid' || (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < saleTotal))
+            const walletPaid = Math.max(0, Number((sale as any).pago_monedero ?? sale.detalle_pago_combinado?.monedero ?? 0));
+            const cashDigitalPaid = (sale.pago_estado === 'deposit_paid' || (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < saleTotal))
                 ? (sale.monto_pagado_real || 0)
-                : saleTotal;
+                : (walletPaid > 0 && sale.monto_pagado_real !== undefined ? (sale.monto_pagado_real || 0) : saleTotal);
+            const realPaid = (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < saleTotal)
+                ? cashDigitalPaid + walletPaid
+                : cashDigitalPaid;
 
             const computedSubtotal = sale.subtotal || sale.items?.reduce((sum, it) => sum + (it.subtotal ?? (((it.precio || 0) * (it.cantidad || 1)))), 0) || realPaid || 1;
 
@@ -1236,10 +1298,13 @@ export default function FinanzasMensualesPage() {
     const handleDeleteEgreso = async () => {
         if (!egresoToDelete || !db) return;
         try {
-            await deleteDoc(doc(db, "egresos", egresoToDelete.id));
+            const batch = writeBatch(db);
+            await appendCommissionRevertToBatch(batch, db, egresoToDelete);
+            batch.delete(doc(db, "egresos", egresoToDelete.id));
+            await batch.commit();
             toast({
                 title: "Egreso Eliminado",
-                description: `El egreso ha sido eliminado permanentemente.`,
+                description: "El egreso ha sido eliminado y, si era un pago de comisión, se ha revertido en las ventas asociadas.",
             });
             setQueryKey(prev => prev + 1); // Refetch data
         } catch (error) {

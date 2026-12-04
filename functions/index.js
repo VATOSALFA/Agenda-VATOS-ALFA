@@ -122,7 +122,7 @@ async function isStaffUser(uid, email) {
   if (await isGeneralAdminUser(uid, email)) return true;
   try {
     const snap = await admin.firestore().collection('usuarios').doc(uid).get();
-    return snap.exists && snap.data()?.activo !== false;
+    return snap.exists && snap.data()?.activo !== false && snap.data()?.status !== 'inactive';
   } catch {
     return false;
   }
@@ -159,6 +159,7 @@ async function requireManagerOrAdminAuth(request) {
     if (
       snap.exists &&
       snap.data()?.activo !== false &&
+      snap.data()?.status !== 'inactive' &&
       (role === 'administrador general' || role === 'administrador local' || role === 'admin')
     ) {
       return;
@@ -514,33 +515,46 @@ exports.mercadoPagoWebhook = onRequest(
       }
 
       const { accessToken } = await getMercadoPagoConfig();
+      const candidateTokens = Array.from(
+        new Set(
+          [
+            accessToken,
+            process.env.MP_TERMINAL_ACCESS_TOKEN,
+            process.env.MP_ACCESS_TOKEN,
+            process.env.MERCADO_PAGO_ACCESS_TOKEN,
+          ].filter((t) => typeof t === 'string' && t.trim().length > 10).map((t) => t.trim())
+        )
+      );
+
       let paymentInfo = null;
 
-      // 1. Try fetching as a direct Payment
-      const paymentResponse = await fetch(`https://api.mercadopago.com/v1/payments/${dataId}`, {
-        headers: { 'Authorization': `Bearer ${accessToken}` }
-      });
+      for (const tok of candidateTokens) {
+        // 1. Try fetching as a direct Payment
+        const paymentResponse = await fetch(`https://api.mercadopago.com/v1/payments/${dataId}`, {
+          headers: { 'Authorization': `Bearer ${tok}` }
+        });
 
-      if (paymentResponse.ok) {
-        paymentInfo = await paymentResponse.json();
-      } else {
+        if (paymentResponse.ok) {
+          paymentInfo = await paymentResponse.json();
+          break;
+        }
+
         // 2. If it fails, try fetching as a Merchant Order
-        console.log(`[vFinal] Payment ${dataId} not found or failed, trying as Merchant Order...`);
         const orderResponse = await fetch(`https://api.mercadopago.com/merchant_orders/${dataId}`, {
-          headers: { 'Authorization': `Bearer ${accessToken}` }
+          headers: { 'Authorization': `Bearer ${tok}` }
         });
 
         if (orderResponse.ok) {
           const orderInfo = await orderResponse.json();
           const approvedPayment = orderInfo.payments?.find(p => p.status === 'approved');
           if (approvedPayment) {
-            // Simulate the response structure of a direct payment call
             paymentInfo = {
               id: approvedPayment.id,
               external_reference: orderInfo.external_reference,
               status: 'approved',
               transaction_amount: approvedPayment.transaction_amount
             };
+            break;
           }
         }
       }
@@ -582,9 +596,8 @@ exports.mercadoPagoWebhook = onRequest(
         console.warn(`[vFinal] Self-healing orphaned mp_processed_payments/${mpPaymentIdStr} for ${external_reference}`);
       }
 
-      // Pre-load fallback booking data from mp_checkout_drafts outside transaction if metadata is missing
-      const bodyMetadataPre = body?.action === 'payment.created' ? body?.data?.metadata : null;
-      const effectiveMetadataPre = bodyMetadataPre || paymentInfo.metadata || {};
+      // SECURITY: Leer metadata únicamente de la respuesta oficial del API de Mercado Pago (nunca del body HTTP no firmado)
+      const effectiveMetadataPre = paymentInfo.metadata || {};
       let preloadedBookingJson = effectiveMetadataPre.booking_json || effectiveMetadataPre.booking_JSON || effectiveMetadataPre.bookingJson || null;
       if (!preloadedBookingJson && external_reference && !String(external_reference).startsWith('topup_')) {
         try {
@@ -625,9 +638,11 @@ exports.mercadoPagoWebhook = onRequest(
         if (isOnlineTopup) {
           const recargaRef = admin.firestore().collection('recargas_monedero').doc(external_reference);
           const saleRef = admin.firestore().collection('ventas').doc(external_reference);
-          const [recargaDoc, saleDoc] = await Promise.all([
+          const paseAlfaCfgRef = admin.firestore().collection('configuracion').doc('pase_alfa');
+          const [recargaDoc, saleDoc, paseAlfaCfgDoc] = await Promise.all([
             t.get(recargaRef),
-            t.get(saleRef)
+            t.get(saleRef),
+            t.get(paseAlfaCfgRef)
           ]);
 
           const recData = recargaDoc.exists ? (recargaDoc.data() || {}) : {};
@@ -651,10 +666,22 @@ exports.mercadoPagoWebhook = onRequest(
           }
 
           const cData = clientDoc.data() || {};
-          const expectedAmt = Number(recData.monto || 0);
-          const bonusCoins = (expectedAmt > 0 && Math.abs(expectedAmt - paidAmt) < 1)
-            ? Math.max(0, Math.floor(Number(recData.bono_alfa_coins || 0)))
-            : 0;
+          // SECURITY: Recalcular bono promocional en servidor contra configuracion/pase_alfa (nunca confiar ciegamente en recData.bono_alfa_coins)
+          const rawSaldoCfg = paseAlfaCfgDoc.exists ? (paseAlfaCfgDoc.data()?.saldo_pase_alfa_config || {}) : {};
+          const paquetes = Array.isArray(rawSaldoCfg.paquetes) ? rawSaldoCfg.paquetes : [];
+          let bonusCoins = 0;
+          if (rawSaldoCfg.bono_activo !== false) {
+            const matchedPkg = paquetes.find((p) => p && p.activo !== false && Math.abs(Number(p.monto || 0) - paidAmt) < 0.5);
+            if (matchedPkg && Number(matchedPkg.bono_alfa_coins || 0) > 0) {
+              bonusCoins = Math.floor(Number(matchedPkg.bono_alfa_coins || 0));
+            } else if (paidAmt >= Number(rawSaldoCfg.monto_minimo_bono || 500)) {
+              const pct = Number(rawSaldoCfg.porcentaje_bono_libre || 0);
+              const valorCoin = Number(rawSaldoCfg.valor_coin_mxn || 0.03) || 0.03;
+              if (pct > 0) {
+                bonusCoins = Math.max(0, Math.round(((paidAmt * pct) / 100) / valorCoin));
+              }
+            }
+          }
           const prevBalance = readClientWalletNum(cData);
           const newBalance = Math.round((prevBalance + paidAmt) * 100) / 100;
           const prevCoins = Number(cData.alfaCoins ?? cData.alfa_coins ?? cData.puntosLealtad ?? cData.puntos_lealtad ?? cData.puntos ?? 0);
@@ -933,6 +960,7 @@ exports.mercadoPagoWebhook = onRequest(
                 fecha: nowDate
               });
             }
+            markProcessedInTx();
             console.log(`[vFinal] Terminal Wallet Top-Up ${external_reference} accredited ($${topupPaid}, +${bonusCoins} coins, recovered=${isRecoveredFromCancel}).`);
             return;
           }
@@ -1040,14 +1068,19 @@ exports.mercadoPagoWebhook = onRequest(
           };
 
           // Verificar si recepción ya confirmó manualmente otro documento de venta para la misma cita
+          // IMPORTANTE: Si esta venta es un cobro adicional en Estación (tipo_venta === 'extra_estacion'),
+          // JAMÁS fusionarla ni eliminarla contra la venta original del Kiosco.
+          const isExtraEstacionSale = ventaData.tipo_venta === 'extra_estacion';
+          const isKioscoCheckinSale = ventaData.origen_cobro === 'kiosco' || ventaData.origen === 'kiosco';
           let existingManualPaidDoc = null;
           const stalePendingDocs = [];
           const depositSiblingDocs = [];
 
-          if (siblingSalesSnap && !siblingSalesSnap.empty) {
+          if (!isExtraEstacionSale && siblingSalesSnap && !siblingSalesSnap.empty) {
             siblingSalesSnap.docs.forEach(sDoc => {
               if (sDoc.id === external_reference) return;
               const sData = sDoc.data() || {};
+              if (sData.tipo_venta === 'extra_estacion') return;
               const sIsDep = Boolean(sData.tipo_venta === 'anticipo' || sDoc.id.startsWith('deposit_') || sData.pago_estado === 'deposit_paid');
               if (sIsDep) {
                 depositSiblingDocs.push(sDoc);
@@ -1108,11 +1141,12 @@ exports.mercadoPagoWebhook = onRequest(
           }
 
           // NOW WRITE to Linked Reservation (CÓDIGO CORREGIDO)
-          if (reservaDoc && reservaDoc.exists) {
+          if (reservaDoc && reservaDoc.exists && !isExtraEstacionSale) {
+            const existingResData = reservaDoc.data() || {};
             if (isDepositSale) {
               t.update(reservaRef, {
                 pago_estado: isFullPay ? 'Pagado' : 'deposit_paid',
-                estado: isFullPay ? 'Asiste' : 'Confirmado',
+                estado: (existingResData.estado === 'Asiste' || existingResData.estado === 'Completado') ? existingResData.estado : 'Confirmado',
                 saldo_pendiente: saldoPendiente,
                 anticipo_pagado: montoPagado,
                 anticipoPagado: montoPagado,
@@ -1127,9 +1161,12 @@ exports.mercadoPagoWebhook = onRequest(
                 cancelado_en: admin.firestore.FieldValue.delete()
               });
             } else {
+              const nextEstado = isKioscoCheckinSale
+                ? ((existingResData.estado === 'Asiste' || existingResData.estado === 'Completado' || existingResData.estado === 'En atención') ? existingResData.estado : 'En espera')
+                : (isFullPay ? 'Asiste' : ((existingResData.estado === 'Asiste' || existingResData.estado === 'Completado') ? existingResData.estado : 'Confirmado'));
               t.update(reservaRef, {
                 pago_estado: isFullPay ? 'Pagado' : 'deposit_paid',
-                estado: isFullPay ? 'Asiste' : 'Confirmado',
+                estado: nextEstado,
                 saldo_pendiente: saldoPendiente,
                 monto_pagado: isFullPay ? montoOriginal : (anticipoPrevio + montoVentaSinPropina),
                 monto_pagado_real: isFullPay ? montoOriginal : (anticipoPrevio + montoVentaSinPropina),
@@ -1153,35 +1190,160 @@ exports.mercadoPagoWebhook = onRequest(
         ]);
 
         if (reservaDoc.exists) {
-          // Update Reservation
+          // Update Reservation (con bloqueo anti-sobreventa si fue cancelada por tolerancia de 30 min)
           const reservaData = reservaDoc.data() || {};
+          const pagadoAhora = Number(transaction_amount || 0);
+          const isAutoExpiredCancelled =
+            reservaData.estado === 'Cancelado' &&
+            Boolean(reservaData.cancelada_automaticamente || /tiempo|tolerancia|expir/i.test(String(reservaData.motivo_cancelacion || '')));
+
+          if (isAutoExpiredCancelled && reservaData.fecha) {
+            const sameDayResSnap = await t.get(
+              admin.firestore().collection('reservas').where('fecha', '==', reservaData.fecha)
+            );
+            const proId = reservaData.barbero_id || reservaData.profesionalId;
+            const rStart = String(reservaData.hora_inicio || reservaData.time || '');
+            const rEnd = String(reservaData.hora_fin || reservaData.endTime || '');
+            const occupied = sameDayResSnap.docs.some((oDoc) => {
+              if (oDoc.id === reservaDoc.id) return false;
+              const o = oDoc.data() || {};
+              if (/cancelad|no asiste/i.test(String(o.estado || ''))) return false;
+              const sameBarber =
+                o.barbero_id === proId ||
+                o.profesionalId === proId ||
+                (Array.isArray(o.items) && o.items.some((it) => it && it.barbero_id === proId));
+              const oStart = String(o.hora_inicio || o.time || '');
+              const oEnd = String(o.hora_fin || o.endTime || '');
+              return sameBarber && rStart && rEnd && oStart && oEnd && rStart < oEnd && rEnd > oStart;
+            });
+
+            if (occupied) {
+              let lateClientDoc = null;
+              let lateClientRef = null;
+              if (reservaData.cliente_id) {
+                lateClientRef = admin.firestore().collection('clientes').doc(String(reservaData.cliente_id));
+                lateClientDoc = await t.get(lateClientRef);
+              }
+              if (lateClientRef && lateClientDoc && lateClientDoc.exists && pagadoAhora > 0) {
+                const lc = lateClientDoc.data() || {};
+                const prevBal = readClientWalletNum(lc);
+                const nextBal = Math.round((prevBal + pagadoAhora) * 100) / 100;
+                t.update(lateClientRef, {
+                  saldo_monedero: nextBal,
+                  saldoMonedero: nextBal,
+                  saldo_pase_alfa: nextBal
+                });
+                t.set(admin.firestore().collection('movimientos_monedero').doc(`mov_late_${external_reference}`), {
+                  id: `mov_late_${external_reference}`,
+                  cliente_id: lateClientDoc.id,
+                  cliente_nombre: [lc.nombre, lc.apellido].filter(Boolean).join(' ').trim() || reservaData.cliente_nombre || 'Cliente',
+                  tipo: 'abono_pago_tardio_conflicto',
+                  es_abono: true,
+                  monto: pagadoAhora,
+                  saldo_anterior: prevBal,
+                  saldo_nuevo: nextBal,
+                  metodo_pago: 'mercadopago',
+                  referencia_id: external_reference,
+                  local_id: reservaData.local_id || 'default',
+                  concepto: `Abono automático a Saldo Pase Alfa por pago tardío con horario ya ocupado (${reservaData.fecha} ${rStart})`,
+                  creado_por_id: 'system_webhook',
+                  creado_por_nombre: 'Webhook Mercado Pago',
+                  fecha: new Date()
+                });
+              }
+              t.update(reservaRef, {
+                cancelada_pago_tardio_conflicto: true,
+                mercado_pago_id: String(paymentInfo.id),
+                pago_tardio_acreditado_a_monedero: Boolean(lateClientDoc && lateClientDoc.exists)
+              });
+              t.set(admin.firestore().collection('audit_logs').doc(), {
+                action: 'PAGO_TARDIO_CITA_EXPIRADA_CONFLICTO',
+                details: `Pago MP #${paymentInfo.id} ($${pagadoAhora} MXN) recibido para cita expirada ${external_reference}, pero el horario ya fue ocupado. Monto abonado al Saldo Pase Alfa del cliente.`,
+                severity: 'warning',
+                entityId: external_reference,
+                timestamp: new Date()
+              });
+              markProcessedInTx();
+              return { sendEmail: false };
+            }
+          }
+
+          const gIds = Array.isArray(reservaData.grupo_reservas_ids)
+            ? Array.from(new Set(reservaData.grupo_reservas_ids.map((id) => String(id || '').trim()).filter((id) => id && id !== external_reference)))
+            : [];
+          const groupSiblingDocs = [];
+          if (gIds.length > 0) {
+            for (const gid of gIds) {
+              const sibRef = admin.firestore().collection('reservas').doc(gid);
+              const sibSnap = await t.get(sibRef);
+              if (sibSnap.exists) groupSiblingDocs.push({ ref: sibRef, doc: sibSnap });
+            }
+          }
+
           const itemsSum = Array.isArray(reservaData.items)
             ? reservaData.items.reduce((acc, it) => acc + (Number(it.precio || it.price || 0) * (Number(it.cantidad) || 1)), 0)
             : 0;
-          const rawTotal = Number(reservaData.totalAmount || reservaData.precio || reservaData.total || itemsSum || 0);
-          const pagadoAhora = Number(transaction_amount || 0);
+          const singleTotal = Number(reservaData.totalAmount || reservaData.precio || reservaData.total || itemsSum || 0);
+          const hasGroupSiblings = groupSiblingDocs.length > 0;
+          const siblingsSum = groupSiblingDocs.reduce((acc, s) => {
+            const sd = s.doc.data() || {};
+            const sSum = Array.isArray(sd.items)
+              ? sd.items.reduce((a, it) => a + (Number(it.precio || it.price || 0) * (Number(it.cantidad) || 1)), 0)
+              : 0;
+            return acc + Number(sd.totalAmount || sd.precio || sd.total || sSum || 0);
+          }, 0);
+          const rawTotal = hasGroupSiblings ? Math.max(Number(reservaData.total_grupo || 0), singleTotal + siblingsSum) : singleTotal;
           const total = rawTotal > 0 ? rawTotal : pagadoAhora;
           const isFullPay = total > 0 && pagadoAhora >= (total * 0.99); // Tolerance
           const saldoPendiente = isFullPay ? 0 : Math.max(0, total - pagadoAhora);
+          const primarySharePaid = hasGroupSiblings && total > 0
+            ? (isFullPay ? singleTotal : Math.min(singleTotal, Math.round((pagadoAhora * (singleTotal / total)) * 100) / 100))
+            : pagadoAhora;
+          const primarySaldo = isFullPay ? 0 : Math.max(0, Math.round((singleTotal - primarySharePaid) * 100) / 100);
 
           t.update(reservaRef, {
             pago_estado: isFullPay ? 'Pagado' : 'deposit_paid', // Dynamic Status
-            estado: isFullPay ? 'Asiste' : 'Confirmado',  // SI PAGO COMPLETO -> ASISTE, SINO CONFIRMADO
-            total: total,
-            precio: total,
+            estado: (reservaData.estado === 'Asiste' || reservaData.estado === 'Completado') ? reservaData.estado : 'Confirmado',
+            total: hasGroupSiblings ? singleTotal : total,
+            precio: hasGroupSiblings ? singleTotal : total,
 
             // Record Financials
             deposit_payment_id: String(paymentInfo.id),
             deposit_paid_at: new Date(),
-            anticipo_esperado: reservaData.anticipo_esperado || pagadoAhora,
-            monto_anticipo: pagadoAhora,
-            anticipo_pagado: pagadoAhora,
-            anticipoPagado: pagadoAhora,
-            monto_pagado: pagadoAhora,
-            monto_pagado_real: pagadoAhora,
-            saldo_pendiente: saldoPendiente,
+            anticipo_esperado: reservaData.anticipo_esperado || primarySharePaid,
+            monto_anticipo: primarySharePaid,
+            anticipo_pagado: primarySharePaid,
+            anticipoPagado: primarySharePaid,
+            monto_pagado: primarySharePaid,
+            monto_pagado_real: primarySharePaid,
+            saldo_pendiente: hasGroupSiblings ? primarySaldo : saldoPendiente,
             metodo_pago_anticipo: 'mercadopago'
           });
+
+          if (hasGroupSiblings) {
+            for (const sib of groupSiblingDocs) {
+              const sd = sib.doc.data() || {};
+              const sSum = Array.isArray(sd.items)
+                ? sd.items.reduce((a, it) => a + (Number(it.precio || it.price || 0) * (Number(it.cantidad) || 1)), 0)
+                : 0;
+              const sTotal = Number(sd.totalAmount || sd.precio || sd.total || sSum || 0);
+              const sSharePaid = isFullPay ? sTotal : (total > 0 ? Math.min(sTotal, Math.round((pagadoAhora * (sTotal / total)) * 100) / 100) : 0);
+              const sSaldo = isFullPay ? 0 : Math.max(0, Math.round((sTotal - sSharePaid) * 100) / 100);
+              t.update(sib.ref, {
+                pago_estado: isFullPay ? 'Pagado' : 'deposit_paid',
+                estado: (sd.estado === 'Asiste' || sd.estado === 'Completado') ? sd.estado : 'Confirmado',
+                deposit_payment_id: String(paymentInfo.id),
+                deposit_paid_at: new Date(),
+                monto_anticipo: sSharePaid,
+                anticipo_pagado: sSharePaid,
+                anticipoPagado: sSharePaid,
+                monto_pagado: sSharePaid,
+                monto_pagado_real: sSharePaid,
+                saldo_pendiente: sSaldo,
+                metodo_pago_anticipo: 'mercadopago'
+              });
+            }
+          }
 
           if (!saleDoc.exists) {
             const saleData = {
@@ -1231,10 +1393,8 @@ exports.mercadoPagoWebhook = onRequest(
         // CASE 3: Reservation NOT FOUND (Created via Metadata / Late Creation)
         console.log(`[vFinal] Reservation ${external_reference} not found. Checking metadata for creation...`);
 
-        // Use the metadata object derived earlier (from BODY if available, else API)
-        // Re-extracting here to be safe and explicit
-        const bodyMetadata = body?.action === 'payment.created' ? body?.data?.metadata : null;
-        const effectiveMetadata = bodyMetadata || paymentInfo.metadata || {};
+        // SECURITY: Usar solo metadata autoritativa de Mercado Pago API (jamás body no firmado)
+        const effectiveMetadata = paymentInfo.metadata || {};
 
         // Log keys to debug snakification or missing data
         console.log(`[vFinal] Metadata Keys Available: ${Object.keys(effectiveMetadata).join(', ')}`);
@@ -1262,192 +1422,174 @@ exports.mercadoPagoWebhook = onRequest(
             let saleTotal = 0;
             let clientIdForSale = null;
             let localIdForSale = 'default';
-            let primaryReservationId = null; // Captured ID
+            let primaryReservationId = null;
+
+            const clientsRef = admin.firestore().collection('clientes');
+            const clientConfigRef = admin.firestore().collection('configuracion').doc('clientes');
+            const clientConfigSnap = await t.get(clientConfigRef);
+            const autoClientNumber = clientConfigSnap.exists ? (clientConfigSnap.data().autoClientNumber !== false) : true;
+            let nextClientNumberBase = 1;
+            if (autoClientNumber) {
+              try {
+                const maxSnap = await t.get(clientsRef.orderBy('numero_cliente', 'desc').limit(1));
+                if (!maxSnap.empty) {
+                  const maxVal = Number(maxSnap.docs[0].data().numero_cliente);
+                  if (!isNaN(maxVal)) nextClientNumberBase = maxVal + 1;
+                }
+              } catch (e) {
+                console.warn("[vFinal] Error auto-generating client number:", e);
+              }
+            }
+
+            // FASE 1 (SOLO LECTURAS): Resolver todos los clientes antes de ejecutar escrituras t.set/t.update
+            const resolvedClientsByKey = new Map();
+            const clientUpdatesToApply = new Map();
+            const newClientsToCreate = [];
 
             for (const booking of bookings) {
-              // ... dentro de: for (const booking of bookings) {
+              const clientData = booking.client || {};
+              const emailKey = String(clientData.email || '').trim().toLowerCase();
+              const phoneClean = String(clientData.phone || '').replace(/\D/g, "").slice(-10);
+              const lookupKey = emailKey || phoneClean || `anon_${bookings.indexOf(booking)}`;
 
-              // 1. Upsert Client (CORREGIDO PARA EVITAR DUPLICADOS)
-              const clientData = booking.client;
-              const clientsRef = admin.firestore().collection('clientes');
-              let clientId = null;
+              if (resolvedClientsByKey.has(lookupKey)) continue;
 
-              // Intento A: Buscar por Correo
-              let clientQuery = await clientsRef.where('correo', '==', clientData.email).limit(1).get();
+              let clientQuery = emailKey
+                ? await t.get(clientsRef.where('correo', '==', emailKey).limit(1))
+                : { empty: true, docs: [] };
 
-              if (clientQuery.empty) {
-                // Intento B: Buscar por Teléfono (Limpiamos el numero para dejar solo digitos)
-                const phoneClean = clientData.phone.replace(/\D/g, "").slice(-10);
-                // Buscamos coincidencia exacta de los ultimos 10 digitos
-                clientQuery = await clientsRef.where('telefono', '==', phoneClean).limit(1).get();
+              if (clientQuery.empty && phoneClean) {
+                clientQuery = await t.get(clientsRef.where('telefono', '==', phoneClean).limit(1));
               }
 
               if (!clientQuery.empty) {
-                // CLIENTE ENCONTRADO - USAMOS EL EXISTENTE
-                clientId = clientQuery.docs[0].id;
-                console.log(`[vFinal] Cliente existente encontrado por coincidencias: ${clientId}`);
-
-                // Progressive Enrichment: Update email if it was missing
-                const existingData = clientQuery.docs[0].data();
-                if (clientData.email && !existingData.correo && !existingData.email) {
-                  await clientsRef.doc(clientId).update({
-                    correo: clientData.email
-                  });
-                  console.log(`[vFinal] Correo faltante actualizado para el cliente: ${clientId}`);
+                const existingDoc = clientQuery.docs[0];
+                const existingData = existingDoc.data() || {};
+                resolvedClientsByKey.set(lookupKey, existingDoc.id);
+                if (emailKey && !existingData.correo && !existingData.email) {
+                  clientUpdatesToApply.set(existingDoc.id, { ref: clientsRef.doc(existingDoc.id), correo: emailKey });
                 }
               } else {
-                // CLIENTE NO EXISTE - CREAMOS UNO NUEVO
-
-                // Check Auto-Number Setting
-                const clientConfigRef = admin.firestore().collection('configuracion').doc('clientes');
-                const clientConfigSnap = await t.get(clientConfigRef);
-                const autoClientNumber = clientConfigSnap.exists ? (clientConfigSnap.data().autoClientNumber !== false) : true;
-
-                let nextClientNumber = undefined;
-
-                if (autoClientNumber) {
-                  nextClientNumber = 1;
-                  try {
-                    const maxQuery = clientsRef.orderBy('numero_cliente', 'desc').limit(1);
-                    const maxSnap = await t.get(maxQuery);
-                    if (!maxSnap.empty) {
-                      const maxVal = Number(maxSnap.docs[0].data().numero_cliente);
-                      if (!isNaN(maxVal)) nextClientNumber = maxVal + 1;
-                    }
-                  } catch (e) {
-                    console.warn("[vFinal] Error auto-generating client number:", e);
-                  }
-                }
-
                 const newClientRef = clientsRef.doc();
-                clientId = newClientRef.id;
-
-                const newClientData = {
-                  nombre: clientData.name,
-                  apellido: clientData.lastName,
-                  // Mantener 'correo' consistente
-                  correo: clientData.email,
-                  telefono: clientData.phone,
-                  creado_en: admin.firestore.FieldValue.serverTimestamp(),
-                  origen: 'web_publica'
-                };
-
-                if (nextClientNumber !== undefined) {
-                  newClientData.numero_cliente = nextClientNumber;
-                }
-
-                t.set(newClientRef, newClientData);
-                console.log(`[vFinal] Creando nuevo cliente: ${clientId} con # ${nextClientNumber}`);
+                const assignedNum = autoClientNumber ? nextClientNumberBase++ : undefined;
+                resolvedClientsByKey.set(lookupKey, newClientRef.id);
+                newClientsToCreate.push({
+                  ref: newClientRef,
+                  data: {
+                    nombre: clientData.name || 'Cliente',
+                    apellido: clientData.lastName || '',
+                    correo: clientData.email || '',
+                    telefono: phoneClean || clientData.phone || '',
+                    creado_en: admin.firestore.FieldValue.serverTimestamp(),
+                    origen: 'web_publica',
+                    ...(assignedNum !== undefined ? { numero_cliente: assignedNum } : {}),
+                  }
+                });
               }
+            }
 
-
-
-              if (!clientIdForSale) clientIdForSale = clientId;
-
-              // 2. Create Reservation
-              const resId = booking.id || admin.firestore().collection('reservas').doc().id;
-
-              // Capture the first reservation ID to link the sale
-              if (!primaryReservationId) primaryReservationId = resId;
-
-              const newResRef = admin.firestore().collection('reservas').doc(resId);
-
+            // Precalcular totales para dividir anticipo_pagado proporcionalmente cuando hay múltiples citas ("Por Separado")
+            const preparedBookings = bookings.map((booking, idx) => {
               const isBookingLocked = booking.professional_lock !== undefined ? Boolean(booking.professional_lock) : true;
-              // Items Mapping
               let resItems = [];
               if (booking.items && Array.isArray(booking.items) && booking.items.length > 0) {
-                // New Format: Explicit Items (Services + Products)
                 resItems = booking.items.map(i => ({
                   id: i.id,
-                  // Legacy 'servicio' string: Only for services, or use name for products?
-                  // Best to concat names in main 'servicio' field later. Here keep clean.
                   servicio: i.tipo === 'servicio' ? i.nombre : null,
-                  barbero_id: i.barbero_id || booking.professionalId, // Use specific pro or booking pro
+                  barbero_id: i.barbero_id || booking.professionalId,
                   professional_lock: i.professional_lock !== undefined ? Boolean(i.professional_lock) : isBookingLocked,
                   nombre: i.nombre,
                   tipo: i.tipo || 'servicio',
                   precio: Number(i.precio || 0)
                 }));
               } else {
-                // Legacy Format: Implicit Services Only
-                resItems = booking.serviceIds.map((sid, idx) => ({
+                resItems = (booking.serviceIds || []).map((sid, sIdx) => ({
                   id: sid,
-                  servicio: booking.serviceNames[idx],
+                  servicio: booking.serviceNames?.[sIdx] || 'Servicio',
                   barbero_id: booking.professionalId,
                   professional_lock: isBookingLocked,
-                  nombre: booking.serviceNames[idx],
+                  nombre: booking.serviceNames?.[sIdx] || 'Servicio',
                   tipo: 'servicio',
-                  precio: Number(booking.servicePrices?.[idx] || 0)
+                  precio: Number(booking.servicePrices?.[sIdx] || 0)
                 }));
               }
-
-              saleItems.push(...resItems);
-
               const calculatedTotal = resItems.reduce((acc, curr) => acc + curr.precio, 0);
               const bTotalParam = Number(booking.totalAmount || 0);
               const bTotal = bTotalParam > 0 ? bTotalParam : calculatedTotal;
+              return { booking, idx, isBookingLocked, resItems, bTotal };
+            });
 
-              saleTotal += bTotal;
+            saleTotal = preparedBookings.reduce((acc, p) => acc + p.bTotal, 0);
+            const totalPaidTx = Number(transaction_amount || 0);
+
+            // FASE 2 (SOLO ESCRITURAS): Aplicar altas/actualizaciones de clientes y crear reservas + venta
+            for (const cu of clientUpdatesToApply.values()) {
+              t.update(cu.ref, { correo: cu.correo });
+            }
+            for (const nc of newClientsToCreate) {
+              t.set(nc.ref, nc.data);
+            }
+
+            for (const item of preparedBookings) {
+              const { booking, idx, isBookingLocked, resItems, bTotal } = item;
+              const clientData = booking.client || {};
+              const emailKey = String(clientData.email || '').trim().toLowerCase();
+              const phoneClean = String(clientData.phone || '').replace(/\D/g, "").slice(-10);
+              const lookupKey = emailKey || phoneClean || `anon_${idx}`;
+              const clientId = resolvedClientsByKey.get(lookupKey) || null;
+
+              if (!clientIdForSale) clientIdForSale = clientId;
+              saleItems.push(...resItems);
               localIdForSale = booking.locationId || 'default';
 
-              // Explicit Flag Check (Deposit vs Full)
-              const paymentType = booking.paymentType; // 'deposit' | 'full'
-              let finalStatus = 'deposit_paid';
+              const resId = booking.id || admin.firestore().collection('reservas').doc().id;
+              if (!primaryReservationId) primaryReservationId = resId;
+              const newResRef = admin.firestore().collection('reservas').doc(resId);
 
+              const proportion = saleTotal > 0 ? bTotal / saleTotal : 1 / Math.max(1, preparedBookings.length);
+              const bookingPaidShare = Math.min(bTotal, Math.round(totalPaidTx * proportion * 100) / 100);
+
+              const paymentType = booking.paymentType;
+              let finalStatus = 'deposit_paid';
               if (paymentType === 'deposit') {
                 finalStatus = 'deposit_paid';
               } else if (paymentType === 'full') {
                 finalStatus = 'Pagado';
               } else {
-                // Fallback to Math
-                const paidNow = Number(transaction_amount || 0);
-                const MIN_TOTAL_FOR_PAID = 0.01;
-                const isPaid = (bTotal > MIN_TOTAL_FOR_PAID) && (paidNow >= (bTotal - 0.01));
+                const isPaid = bTotal > 0.01 && bookingPaidShare >= (bTotal - 0.05);
                 finalStatus = isPaid ? 'Pagado' : 'deposit_paid';
               }
-
-              console.log(`[vFinal] Status Logic: Type=${paymentType}, Final=${finalStatus}`);
-
-              // Final Client Validity Check
-              if (!clientId) {
-                console.error('[vFinal] CRITICAL: Client ID missing after lookup/create logic. Generating fallback.');
-                const fallbackRef = admin.firestore().collection('clientes').doc();
-                clientId = fallbackRef.id;
-                t.set(fallbackRef, { nombre: 'Cliente', apellido: 'Desconocido', origen: 'error_webhook', creado_en: admin.firestore.FieldValue.serverTimestamp() });
-              }
+              const finalBookingPaid = finalStatus === 'Pagado' ? bTotal : bookingPaidShare;
 
               const reservaToCreate = {
                 cliente_id: clientId,
                 local_id: booking.locationId,
-                professional_id: booking.professionalId, // Main pro
+                professional_id: booking.professionalId,
                 barbero_id: booking.professionalId,
                 professional_lock: isBookingLocked,
                 fecha: booking.date,
                 hora_inicio: booking.time,
-                hora_fin: booking.endTime, // We added this to payload
+                hora_fin: booking.endTime,
                 duracion: booking.duration,
-                estado: finalStatus === 'Pagado' ? 'Asiste' : 'Confirmado', // SI PAGO COMPLETO -> ASISTE
-
+                estado: finalStatus === 'Pagado' ? 'Asiste' : 'Confirmado',
                 pago_estado: finalStatus,
-
                 items: resItems,
-                servicio: resItems.map(i => i.nombre).join(', '), // Use 'nombre' for all items so products also appear in summary, OR use 'servicio' if you only want services. User probably wants to see what they bought. Let's use names.
-
+                servicio: resItems.map(i => i.nombre).join(', '),
                 total: bTotal,
-                anticipo_pagado: Number(transaction_amount || 0),
-                saldo_pendiente: bTotal > Number(transaction_amount || 0) ? (bTotal - Number(transaction_amount || 0)) : 0,
-
+                anticipo_pagado: finalBookingPaid,
+                anticipoPagado: finalBookingPaid,
+                monto_pagado_real: finalBookingPaid,
+                saldo_pendiente: Math.max(0, Math.round((bTotal - finalBookingPaid) * 100) / 100),
                 deposit_payment_id: String(paymentInfo.id),
                 deposit_paid_at: new Date(),
                 metodo_pago_anticipo: 'mercadopago',
-
                 creado_en: admin.firestore.FieldValue.serverTimestamp(),
                 origen: 'web_publica_pago_anticipado',
                 canal_reserva: 'web_publica'
               };
 
               t.set(newResRef, reservaToCreate);
-              console.log(`[vFinal] Created Reservation ${newResRef.id} from metadata.`);
+              console.log(`[vFinal] Created Reservation ${newResRef.id} from metadata (share=$${finalBookingPaid}).`);
             }
 
             // 3. Create Aggregate Sale (Venta)
@@ -1565,6 +1707,74 @@ exports.triggerManualChecks = onRequest({
     res.status(500).send(e.message);
   }
 });
+
+async function sendClientPushNotification(db, clientId, clientData, payload) {
+  try {
+    if (!clientId || !clientData || clientData.notificaciones_activas_app === false) return;
+    const title = String(payload?.title || 'VATOS ALFA').slice(0, 120);
+    const body = String(payload?.body || '').slice(0, 320);
+    if (!body) return;
+
+    const notifCol = db.collection('clientes').doc(clientId).collection('notificaciones');
+    const docId = payload?.dedupeKey ? String(payload.dedupeKey).replace(/[^a-zA-Z0-9_-]/g, '_') : notifCol.doc().id;
+    await notifCol.doc(docId).set({
+      id: docId,
+      title,
+      message: body,
+      type: payload?.type || 'reminder',
+      action: payload?.action || 'view_appointment',
+      url: payload?.url || 'vatosalfa://citas',
+      reservationId: payload?.reservationId || null,
+      read: false,
+      created_at: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true }).catch(() => {});
+
+    const rawTokens = [];
+    if (typeof clientData.expoPushToken === 'string') rawTokens.push(clientData.expoPushToken);
+    if (Array.isArray(clientData.expoPushTokens)) rawTokens.push(...clientData.expoPushTokens);
+    if (typeof clientData.fcmToken === 'string') rawTokens.push(clientData.fcmToken);
+    if (Array.isArray(clientData.fcmTokens)) rawTokens.push(...clientData.fcmTokens);
+    const uniqueTokens = Array.from(new Set(rawTokens.map((t) => String(t || '').trim()).filter((t) => t.length >= 16)));
+    const expoTokens = uniqueTokens.filter((t) => t.startsWith('ExponentPushToken[') || t.startsWith('ExpoPushToken['));
+    const fcmTokens = uniqueTokens.filter((t) => !t.startsWith('ExponentPushToken[') && !t.startsWith('ExpoPushToken['));
+
+    if (expoTokens.length > 0 && typeof fetch === 'function') {
+      await fetch('https://exp.host/--/api/v2/push/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(expoTokens.map((to) => ({
+          to,
+          sound: 'default',
+          title,
+          body,
+          priority: 'high',
+          data: {
+            type: payload?.type || 'reminder',
+            action: payload?.action || 'view_appointment',
+            url: payload?.url || 'vatosalfa://citas',
+            reservationId: payload?.reservationId || '',
+          },
+        }))),
+      }).catch(() => {});
+    }
+
+    if (fcmTokens.length > 0) {
+      await admin.messaging().sendEachForMulticast({
+        tokens: fcmTokens,
+        notification: { title, body },
+        data: {
+          type: String(payload?.type || 'reminder'),
+          action: String(payload?.action || 'view_appointment'),
+          url: String(payload?.url || 'vatosalfa://citas'),
+          reservationId: String(payload?.reservationId || ''),
+        },
+        android: { priority: 'high' },
+      }).catch(() => {});
+    }
+  } catch (err) {
+    console.warn('[Push Reminder] Non-fatal error:', err?.message || err);
+  }
+}
 
 async function runAutomatedChecks() {
   console.log("Running Automated Checks (Email Reminders)...");
@@ -1778,6 +1988,16 @@ async function runAutomatedChecks() {
             reminderSkippedNoEmail: true,
           }).catch(() => {});
         }
+
+        await sendClientPushNotification(db, res.cliente_id, clientData, {
+          title: 'Recordatorio de Cita • VATOS ALFA',
+          body: `Tu cita de ${res.servicio || 'Servicio'} es el ${res.fecha} a las ${res.hora_inicio || ''} hrs. ¡Te esperamos!`,
+          type: 'reminder',
+          action: 'view_appointment',
+          url: 'vatosalfa://citas',
+          reservationId: doc.id,
+          dedupeKey: `reminder_${doc.id}`,
+        });
       }
     }
   }
@@ -3160,9 +3380,18 @@ exports.sendVatosAlfaEmailVerification = onRequest(
         const downloadUrl = `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(fileName)}?alt=media&token=${token}`;
         console.log(`[uploadProfilePhoto] Foto guardada con éxito: ${downloadUrl}`);
 
-        // Actualizar Firestore clientes
+        // Actualizar Firestore clientes: resolver doc existente por ID directo o por authUid para evitar documentos duplicados fantasma
         try {
-          await admin.firestore().collection('clientes').doc(targetUid).set({
+          const clientsCol = admin.firestore().collection('clientes');
+          let targetClientRef = clientsCol.doc(targetUid);
+          const directSnap = await targetClientRef.get();
+          if (!directSnap.exists) {
+            const byAuthSnap = await clientsCol.where('authUid', '==', targetUid).limit(1).get();
+            if (!byAuthSnap.empty) {
+              targetClientRef = byAuthSnap.docs[0].ref;
+            }
+          }
+          await targetClientRef.set({
             fotoUrl: downloadUrl,
             avatarUrl: downloadUrl,
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -3481,3 +3710,133 @@ exports.sendVatosAlfaEmailVerification = onRequest(
     }
   }
 );
+
+async function runNocturnalReconciliation() {
+  const db = admin.firestore();
+  const timeZone = 'America/Mexico_City';
+  const now = new Date();
+  const dateKey = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+
+  const lookbackStart = new Date(now.getTime() - 36 * 60 * 60 * 1000);
+  const lookbackTs = admin.firestore.Timestamp.fromDate(lookbackStart);
+
+  const [mpSnap, salesSnap] = await Promise.all([
+    db.collection('mp_processed_payments').where('processed_at', '>=', lookbackStart).limit(200).get().catch(() => ({ docs: [] })),
+    db.collection('ventas').where('fecha_hora_venta', '>=', lookbackTs).limit(400).get().catch(() => ({ docs: [] })),
+  ]);
+
+  const orphanMpPayments = [];
+  for (const mpDoc of mpSnap.docs) {
+    const mp = mpDoc.data() || {};
+    const extRef = String(mp.external_reference || '').trim();
+    if (!extRef) continue;
+    const isTopup = extRef.startsWith('topup_');
+    if (isTopup) {
+      const recDoc = await db.collection('recargas_monedero').doc(extRef).get().catch(() => null);
+      const saleDoc = await db.collection('ventas').doc(extRef).get().catch(() => null);
+      if ((!recDoc || !recDoc.exists || recDoc.data()?.acreditado !== true) && (!saleDoc || !saleDoc.exists)) {
+        orphanMpPayments.push({ paymentId: mpDoc.id, externalReference: extRef, amount: Number(mp.amount || 0), kind: 'topup' });
+      }
+    } else {
+      const [resDoc, saleDoc, depDoc] = await Promise.all([
+        db.collection('reservas').doc(extRef).get().catch(() => null),
+        db.collection('ventas').doc(extRef).get().catch(() => null),
+        db.collection('ventas').doc(`deposit_${extRef}`).get().catch(() => null),
+      ]);
+      const hasRes = Boolean(resDoc && resDoc.exists);
+      const hasSale = Boolean((saleDoc && saleDoc.exists) || (depDoc && depDoc.exists));
+      if (!hasRes && !hasSale) {
+        orphanMpPayments.push({ paymentId: mpDoc.id, externalReference: extRef, amount: Number(mp.amount || 0), kind: 'booking_or_sale' });
+      }
+    }
+  }
+
+  const missingLoyaltySales = [];
+  for (const sDoc of salesSnap.docs) {
+    const s = sDoc.data() || {};
+    const tipo = String(s.tipo_venta || s.tipo || '').toLowerCase();
+    if (tipo === 'anticipo' || tipo === 'recarga_monedero' || tipo === 'reembolso') continue;
+    if (s.pago_estado !== 'Pagado') continue;
+    const cid = String(s.cliente_id || '').trim();
+    if (!cid || cid === 'unknown' || cid === 'guest' || cid === 'publico_general') continue;
+    if (s.absorbed_in_sale_id) continue;
+    if (s.lealtad_aplicada?.aplicado !== true) {
+      missingLoyaltySales.push({
+        saleId: sDoc.id,
+        clientId: cid,
+        total: Number(s.total || 0),
+        localId: s.local_id || 'default',
+      });
+    }
+  }
+
+  const anomaliesCount = orphanMpPayments.length + missingLoyaltySales.length;
+  const report = {
+    dateKey,
+    executedAt: admin.firestore.FieldValue.serverTimestamp(),
+    checkedMpPayments: mpSnap.docs.length,
+    checkedSales: salesSnap.docs.length,
+    orphanMpPayments,
+    missingLoyaltySales: missingLoyaltySales.slice(0, 50),
+    missingLoyaltyCount: missingLoyaltySales.length,
+    anomaliesCount,
+    status: anomaliesCount === 0 ? 'clean' : 'warning',
+  };
+
+  await db.collection('reconciliaciones_diarias').doc(dateKey).set(report, { merge: true });
+
+  if (anomaliesCount > 0) {
+    await Promise.all([
+      db.collection('audit_logs').add({
+        action: 'RECONCILIACION_NOCTURNA_ALERTA',
+        details: `Reconciliación ${dateKey}: ${orphanMpPayments.length} pago(s) Mercado Pago huérfano(s) y ${missingLoyaltySales.length} venta(s) pagada(s) sin lealtad aplicada.`,
+        userId: 'system_reconciliation',
+        userName: 'Cron Reconciliación Nocturna',
+        userRole: 'Sistema Automático',
+        severity: 'warning',
+        timestamp: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+      db.collection('gerencia_recordatorios').add({
+        categoria: 'operacion_general',
+        prioridad: 'alta',
+        titulo: `Reconciliación Nocturna (${dateKey}): ${anomaliesCount} incidencia(s)`,
+        detalle: `Pagos MP sin registro vinculado: ${orphanMpPayments.length}. Ventas pagadas sin sellos/AlfaCoins acreditados: ${missingLoyaltySales.length}. Revisa el reporte reconciliaciones_diarias/${dateKey}.`,
+        origen: 'Reconciliación Nocturna CEO',
+        completado: false,
+        creado_en: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+    ]);
+  }
+
+  return report;
+}
+
+exports.reconcileDailyOperations = onSchedule({
+  schedule: '45 23 * * *',
+  timeZone: 'America/Mexico_City',
+}, async () => {
+  const report = await runNocturnalReconciliation();
+  console.log('[ReconcileDailyOperations]', JSON.stringify({ dateKey: report.dateKey, anomaliesCount: report.anomaliesCount }));
+});
+
+exports.triggerDailyReconciliation = onRequest({
+  cors: true,
+}, async (req, res) => {
+  try {
+    const decoded = await verifyBearerAuthHeader(req);
+    const isAdmin = decoded ? await isGeneralAdminUser(decoded.uid, decoded.email) : false;
+    if (!isAdmin) {
+      return res.status(403).send('Forbidden: General Admin authentication required.');
+    }
+    const report = await runNocturnalReconciliation();
+    res.status(200).json({ success: true, report });
+  } catch (err) {
+    console.error('[TriggerDailyReconciliation] Error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});

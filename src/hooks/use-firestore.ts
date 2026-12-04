@@ -5,6 +5,7 @@ import * as React from "react"
 import { useState, useEffect } from 'react';
 import { collection, query, onSnapshot, QueryConstraint, getDocs, doc, type QuerySnapshot, type DocumentData, type FirestoreError } from 'firebase/firestore';
 import { useAuth } from '@/contexts/firebase-auth-context';
+import { useAdminCatalogOptional } from '@/contexts/admin-catalog-context';
 import { errorEmitter } from '@/lib/error-emitter';
 import { FirestorePermissionError } from '@/lib/errors';
 
@@ -59,7 +60,42 @@ export function useFirestoreQuery<T>(
   keyOrFirstConstraint?: any,
   ...otherConstraints: (QueryConstraint | undefined)[]
 ): UseFirestoreQuery<T> {
+  return useFirestoreInternal<T>(collectionName, true, keyOrFirstConstraint, ...otherConstraints);
+}
+
+/**
+ * Ejecuta una lectura única (`getDocs`) en lugar de mantener un listener `onSnapshot` permanente.
+ * Ideal para reportes históricos, meses cerrados o vistas agregadas anuales.
+ */
+export function useFirestoreOnce<T>(
+  collectionName: string | null | undefined,
+  keyOrFirstConstraint?: any,
+  ...otherConstraints: (QueryConstraint | undefined)[]
+): UseFirestoreQuery<T> {
+  return useFirestoreInternal<T>(collectionName, false, keyOrFirstConstraint, ...otherConstraints);
+}
+
+/**
+ * Permite alternar entre lectura en vivo (`live = true`) y lectura única (`live = false`)
+ * manteniendo estable el orden de hooks entre renders o cambios de ruta.
+ */
+export function useFirestoreConditional<T>(
+  collectionName: string | null | undefined,
+  live: boolean,
+  keyOrFirstConstraint?: any,
+  ...otherConstraints: (QueryConstraint | undefined)[]
+): UseFirestoreQuery<T> {
+  return useFirestoreInternal<T>(collectionName, live, keyOrFirstConstraint, ...otherConstraints);
+}
+
+function useFirestoreInternal<T>(
+  collectionName: string | null | undefined,
+  live: boolean,
+  keyOrFirstConstraint?: any,
+  ...otherConstraints: (QueryConstraint | undefined)[]
+): UseFirestoreQuery<T> {
   const { db, user } = useAuth();
+  const catalogCtx = useAdminCatalogOptional();
   const [data, setData] = useState<T[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<Error | null>(null);
@@ -80,9 +116,18 @@ export function useFirestoreQuery<T>(
     finalConstraints.push(...otherConstraints.filter((c): c is QueryConstraint => c !== undefined));
   }
 
+  const sharedCatalogSlice =
+    catalogCtx && user && live && useKeyForDeps
+      ? catalogCtx.getCatalogEntry(collectionName, finalConstraints)
+      : null;
+
   const constraintsKey = JSON.stringify(finalConstraints.map(serializeQueryConstraint));
 
   useEffect(() => {
+    if (sharedCatalogSlice) {
+      return;
+    }
+
     // Crucial check: do not run if db is not initialized or collectionName is paused/empty.
     if (!db || !collectionName) {
       setData([]);
@@ -108,10 +153,9 @@ export function useFirestoreQuery<T>(
 
       const q = query(collection(db, collectionName), ...finalConstraints);
 
-      // On public pages (when user is not logged in), use one-time getDocs instead of onSnapshot listener.
-      // onSnapshot opens a persistent WebChannel stream (Listen/channel) that stays open indefinitely and times out when Lighthouse runs,
-      // triggering net::ERR_TIMED_OUT browser console errors in Lighthouse audits.
-      if (!user) {
+      // On public pages (when user is not logged in) or when live === false (historical views),
+      // use one-time getDocs instead of keeping an active WebChannel onSnapshot stream.
+      if (!user || !live) {
         let isMounted = true;
         getDocs(q)
           .then((querySnapshot) => {
@@ -212,8 +256,17 @@ export function useFirestoreQuery<T>(
 
     return () => unsubscribe();
 
-    // Added db to dependency array.
-  }, [collectionName, constraintsKey, manualKey, db, user, (useKeyForDeps ? depsKey : undefined)]);
+    // Added db and sharedCatalogSlice flag to dependency array.
+  }, [collectionName, constraintsKey, manualKey, db, user, Boolean(sharedCatalogSlice), (useKeyForDeps ? depsKey : undefined)]);
+
+  if (sharedCatalogSlice) {
+    return {
+      data: sharedCatalogSlice.data as T[],
+      loading: sharedCatalogSlice.loading,
+      error: null,
+      setKey: setManualKey,
+    };
+  }
 
   return { data, loading, error, setKey: setManualKey };
 }

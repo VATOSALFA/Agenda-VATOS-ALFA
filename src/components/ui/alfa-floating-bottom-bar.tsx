@@ -85,7 +85,7 @@ export function AlfaFloatingBottomBar({
           <MapPin className="h-5 w-5 text-white" />
         </Button>
 
-        {/* BOTÓN 2: Janet / Recepción ("Mensajes") */}
+        {/* BOTÓN 2: Janeth / Recepción ("Mensajes") */}
         <div className="relative shrink-0">
           <Button
             type="button"
@@ -94,8 +94,8 @@ export function AlfaFloatingBottomBar({
             tabIndex={isVisible ? 0 : -1}
             onClick={onOpenJanetChat}
             className="w-12 h-12 rounded-full shadow-[0_4px_16px_rgba(0,0,0,0.5),0_0_12px_rgba(59,130,246,0.3)] cursor-pointer"
-            title="Plática en vivo con Janet y Recepción"
-            aria-label="Chat con Janet y Recepción"
+            title="Plática en vivo con Janeth y Recepción"
+            aria-label="Chat con Janeth y Recepción"
           >
             <MessageSquare className="h-5 w-5 text-white" />
           </Button>

@@ -14,7 +14,7 @@ export function useLiveCash(selectedLocalId: string, queryKey: number) {
 
     const { data: lastCuts, loading: cutsLoading } = useFirestoreQuery<CashClosing>(
         'cortes_caja',
-        `last-cut-${selectedLocalId}-${queryKey}`,
+        `last-cut-${selectedLocalId}`,
         ...lastCutConstraints
     );
     const lastCut = lastCuts?.[0];
@@ -48,31 +48,30 @@ export function useLiveCash(selectedLocalId: string, queryKey: number) {
     }, [lastCut]);
 
     // 2. Fetch Live Data (Transactions SINCE last cut)
-    // We use a safe query (StartOfDay) to ensure we fetch all relevant docs even if timestamp index is slightly off slightly,
-    // then filter strictly in memory.
-    const liveQueryKey = `live-${selectedLocalId}-${liveStartDate.getTime()}-${queryKey}`;
+    // Esperar a que lastCuts cargue evita abrir listeners temporales que se destruyen al resolver liveStartDate.
+    const liveQueryKey = `live-${selectedLocalId}-${liveStartDate.getTime()}`;
 
-    const { data: liveSales, loading: salesLoading } = useFirestoreQuery<Sale>('ventas', `sales-${liveQueryKey}`, ...useMemo(() => {
+    const { data: liveSales, loading: salesLoading } = useFirestoreQuery<Sale>(!cutsLoading ? 'ventas' : null, `sales-${liveQueryKey}`, ...useMemo(() => {
         const c: QueryConstraint[] = [];
         if (selectedLocalId !== 'todos') c.push(where('local_id', '==', selectedLocalId));
         // Safe fetch: Get everything from the start of the day of the last cut
         c.push(where('fecha_hora_venta', '>=', Timestamp.fromDate(startOfDay(liveStartDate))));
         return c;
-    }, [selectedLocalId, liveStartDate, queryKey]));
+    }, [selectedLocalId, liveStartDate]));
 
-    const { data: liveIngresos, loading: ingresosLoading } = useFirestoreQuery<IngresoManual>('ingresos_manuales', `ingresos-${liveQueryKey}`, ...useMemo(() => {
+    const { data: liveIngresos, loading: ingresosLoading } = useFirestoreQuery<IngresoManual>(!cutsLoading ? 'ingresos_manuales' : null, `ingresos-${liveQueryKey}`, ...useMemo(() => {
         const c: QueryConstraint[] = [];
         if (selectedLocalId !== 'todos') c.push(where('local_id', '==', selectedLocalId));
         c.push(where('fecha', '>=', Timestamp.fromDate(startOfDay(liveStartDate))));
         return c;
-    }, [selectedLocalId, liveStartDate, queryKey]));
+    }, [selectedLocalId, liveStartDate]));
 
-    const { data: liveEgresos, loading: egresosLoading } = useFirestoreQuery<Egreso>('egresos', `egresos-${liveQueryKey}`, ...useMemo(() => {
+    const { data: liveEgresos, loading: egresosLoading } = useFirestoreQuery<Egreso>(!cutsLoading ? 'egresos' : null, `egresos-${liveQueryKey}`, ...useMemo(() => {
         const c: QueryConstraint[] = [];
         if (selectedLocalId !== 'todos') c.push(where('local_id', '==', selectedLocalId));
         c.push(where('fecha', '>=', Timestamp.fromDate(startOfDay(liveStartDate))));
         return c;
-    }, [selectedLocalId, liveStartDate, queryKey]));
+    }, [selectedLocalId, liveStartDate]));
 
     // 3. Calculate Live Cash
     const liveCashInBox = useMemo(() => {
@@ -88,6 +87,7 @@ export function useLiveCash(selectedLocalId: string, queryKey: number) {
 
         const salesCash = liveSales
             .filter(s => isAfterCut(s.fecha_hora_venta))
+            .filter(s => s.pago_estado !== 'Pendiente' && (s.pago_estado as string) !== 'pendiente' && (s as any).estado_venta !== 'cancelada')
             .filter(s => s.modalidad_sucursal !== 'sin_recepcionista' && !(Number(s.efectivo_retenido_barbero || 0) > 0))
             .filter(s => s.metodo_pago === 'efectivo' || s.metodo_pago === 'combinado')
             .reduce((sum, sale) => {
@@ -100,18 +100,31 @@ export function useLiveCash(selectedLocalId: string, queryKey: number) {
                 }
 
                 // If this sale had a deposit paid in cash BEFORE this cut, don't count that prior deposit again in this shift
-                const priorDepositPaidBeforeCut = (sale.deposit_paid_at && !isAfterCut(sale.deposit_paid_at) && (sale.anticipoPagado || sale.monto_anticipo))
-                    ? Number(sale.anticipoPagado || sale.monto_anticipo || 0)
+                const priorDeposit = Number(sale.anticipoPagado || sale.monto_anticipo || 0);
+                const priorDepositPaidBeforeCut = (sale.deposit_paid_at && !isAfterCut(sale.deposit_paid_at) && priorDeposit > 0)
+                    ? priorDeposit
                     : 0;
+
+                const netAlreadyExcludesDeposit = Boolean((sale as any).deposit_sale_id) ||
+                    (priorDeposit > 0 && sale.monto_pagado_real !== undefined &&
+                        sale.monto_pagado_real <= (sale.total || 0) - priorDeposit + 0.05 + Number(sale.propina || 0));
 
                 if (sale.metodo_pago === 'efectivo') {
                     const amount = (sale.monto_pagado_real !== undefined && sale.monto_pagado_real < sale.total)
-                        ? Math.max(0, sale.monto_pagado_real - priorDepositPaidBeforeCut)
+                        ? (netAlreadyExcludesDeposit
+                            ? Math.max(0, sale.monto_pagado_real)
+                            : Math.max(0, sale.monto_pagado_real - priorDepositPaidBeforeCut))
                         : Math.max(0, (sale.total || 0) - priorDepositPaidBeforeCut);
                     return sum + amount;
                 }
                 const combCash = sale.detalle_pago_combinado?.efectivo || 0;
-                return sum + Math.max(0, combCash - priorDepositPaidBeforeCut);
+                const combSum = combCash +
+                    (sale.detalle_pago_combinado?.tarjeta || 0) +
+                    (sale.detalle_pago_combinado?.transferencia || 0) +
+                    (sale.detalle_pago_combinado?.pagos_en_linea || 0);
+                const combinedAlreadyExcludesDeposit = Boolean((sale as any).deposit_sale_id) ||
+                    (priorDeposit > 0 && combSum <= (sale.total || 0) - priorDeposit + 0.05 + Number(sale.propina || 0));
+                return sum + (combinedAlreadyExcludesDeposit ? combCash : Math.max(0, combCash - priorDepositPaidBeforeCut));
             }, 0);
 
         const ingresosCash = liveIngresos

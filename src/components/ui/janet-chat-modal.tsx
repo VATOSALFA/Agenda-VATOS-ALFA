@@ -497,7 +497,7 @@ export function JanetChatModal({
               <Bot className="h-5 w-5 text-blue-400 shrink-0" />
               <div>
                 <DialogTitle className="text-sm sm:text-base font-bold text-white flex items-center gap-1.5 leading-none">
-                  Janet • Asistente Virtual IA
+                  Janeth • Asistente Virtual IA
                   <Sparkles className="h-3.5 w-3.5 text-blue-400" />
                 </DialogTitle>
                 <DialogDescription className="text-[11px] text-slate-300 mt-1 leading-none">
@@ -529,10 +529,10 @@ export function JanetChatModal({
               Próximamente Disponible
             </span>
             <h3 className="text-base sm:text-lg font-bold text-white">
-              Janet estará lista muy pronto
+              Janeth estará lista muy pronto
             </h3>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-sm mx-auto">
-              Estamos afinando los últimos detalles de <strong className="text-white">Janet</strong>, nuestra asistente virtual con Inteligencia Artificial para atenderte 24/7.
+              Estamos afinando los últimos detalles de <strong className="text-white">Janeth</strong>, nuestra asistente virtual con Inteligencia Artificial para atenderte 24/7.
             </p>
           </div>
 

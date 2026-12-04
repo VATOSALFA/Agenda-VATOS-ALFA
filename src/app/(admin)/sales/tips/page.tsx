@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useFirestoreQuery } from "@/hooks/use-firestore";
+import { useClientsByIds } from "@/lib/client-lookup";
 import type { Local, Profesional, Role } from "@/lib/types";
 import { useAuth } from "@/contexts/firebase-auth-context";
 import { useToast } from "@/hooks/use-toast";
@@ -65,10 +66,13 @@ export default function TipsPage() {
         }
     };
 
-    // 1. Cargar catálogos
+    // 1. Cargar catálogos (usando catálogo compartido AdminCatalogProvider)
     const { data: locales, loading: localesLoading } = useFirestoreQuery<Local>('locales');
-    const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales', where('active', '==', true));
-    const { data: clients } = useFirestoreQuery<any>('clientes');
+    const { data: rawProfessionals = [], loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales');
+    const professionals = useMemo(
+        () => rawProfessionals.filter((p) => p.active === true),
+        [rawProfessionals]
+    );
 
     // 2. Configurar rango de fechas inicial (Hoy) y filtros por defecto
     useEffect(() => {
@@ -113,6 +117,15 @@ export default function TipsPage() {
         `tips-sales-${queryKey}`,
         ...salesConstraints
     );
+
+    const tipClientIds = useMemo(
+        () =>
+            (rawSales || [])
+                .filter((s: any) => s?.pago_estado !== 'Pendiente' && s?.pago_estado !== 'pendiente' && Number(s?.propina) > 0)
+                .map((s: any) => s.cliente_id),
+        [rawSales]
+    );
+    const { clients } = useClientsByIds(tipClientIds);
 
     // 5. Procesar y Filtrar Datos en Memoria usando filtros ACTIVOS
     const filteredTips = useMemo(() => {

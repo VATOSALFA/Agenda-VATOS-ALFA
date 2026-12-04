@@ -376,31 +376,48 @@ export const consultarUbicacionTool = ai.defineTool(
       const customRefs = sofiaDoc.exists ? sofiaDoc.data()?.addressReferences : '';
 
       const activeDocs = snap.docs.filter((d) => d.data().active !== false);
-      const targetDoc = activeDocs[0] || snap.docs[0];
+      const branches = activeDocs.length > 0 ? activeDocs : snap.docs;
 
-      if (targetDoc) {
-        const data = targetDoc.data();
-        let formattedHours = 'Lunes a Sábado de 10:00 AM a 9:00 PM, Domingos de 10:00 AM a 8:00 PM';
-        if (data.schedule && typeof data.schedule === 'object') {
-          const mon = data.schedule.lunes;
-          const sun = data.schedule.domingo;
-          if (mon?.enabled && mon.start && mon.end) {
-            const monRange = `${formatTime12h(mon.start)} a ${formatTime12h(mon.end)}`;
-            const sunRange = sun?.enabled && sun.start && sun.end
-              ? `, Domingos de ${formatTime12h(sun.start)} a ${formatTime12h(sun.end)}`
-              : '';
-            formattedHours = `Lunes a Sábado de ${monRange}${sunRange}`;
+      if (branches.length > 0) {
+        const formatScheduleText = (data: any) => {
+          let formattedHours = 'Lunes a Sábado de 10:00 AM a 9:00 PM, Domingos de 10:00 AM a 8:00 PM';
+          if (data.schedule && typeof data.schedule === 'object') {
+            const mon = data.schedule.lunes;
+            const sun = data.schedule.domingo;
+            if (mon?.enabled && mon.start && mon.end) {
+              const monRange = `${formatTime12h(mon.start)} a ${formatTime12h(mon.end)}`;
+              const sunRange = sun?.enabled && sun.start && sun.end
+                ? `, Domingos de ${formatTime12h(sun.start)} a ${formatTime12h(sun.end)}`
+                : '';
+              formattedHours = `Lunes a Sábado de ${monRange}${sunRange}`;
+            }
           }
-        }
+          return formattedHours;
+        };
 
+        const mappedBranches = branches.map((doc) => {
+          const data = doc.data() || {};
+          const name = data.name || 'VATOS ALFA Barber Shop';
+          const address = data.address || 'Querétaro, Qro.';
+          const mapsQ = data.maps_query || `${name} ${address}`;
+          const isAutomated = data.modalidad_sucursal === 'sin_recepcionista' || data.tiene_recepcion === false;
+          return {
+            id: doc.id,
+            nombre: name,
+            direccion: address,
+            ciudad: 'Santiago de Querétaro, Qro., México',
+            referencias: data.referencias || customRefs || address,
+            telefono: data.phone || '4428727279',
+            horarios: formatScheduleText(data),
+            modalidad: isAutomated ? 'Sucursal automatizada con Kiosco digital y barberos directos' : 'Sucursal con recepción presencial',
+            mapsGoogle: data.maps_url || `https://maps.google.com/?q=${encodeURIComponent(mapsQ)}`,
+          };
+        });
+
+        const primary = mappedBranches[0];
         return {
-          nombre: data.name || 'VATOS ALFA Barber Shop',
-          direccion: data.address || 'Av. Cerro Sombrerete 1001, Col. Cipreses',
-          ciudad: 'Santiago de Querétaro, Qro., México',
-          referencias: customRefs || 'Sobre Av. Cerro Sombrerete, Col. Cipreses. Contamos con cajones de estacionamiento al frente.',
-          telefono: data.phone || '4428727279',
-          horarios: formattedHours,
-          mapsGoogle: 'https://maps.google.com/?q=Av+Cerro+Sombrerete+1001+Cipreses+Queretaro',
+          ...primary,
+          ...(mappedBranches.length > 1 ? { sucursales: mappedBranches } : {}),
         };
       }
     } catch (e) {
@@ -409,12 +426,12 @@ export const consultarUbicacionTool = ai.defineTool(
 
     return {
       nombre: 'VATOS ALFA Barber Shop',
-      direccion: 'Av. Cerro Sombrerete 1001, Col. Cipreses',
+      direccion: 'Santiago de Querétaro, Qro., México',
       ciudad: 'Santiago de Querétaro, Qro., México',
-      referencias: 'Sobre Av. Cerro Sombrerete (zona Cipreses). Contamos con estacionamiento al frente.',
+      referencias: 'Consulta la dirección de tu sucursal dentro de la App Móvil o web oficial.',
       telefono: '4428727279',
       horarios: 'Lunes a Sábado de 10:00 AM a 9:00 PM, Domingos de 10:00 AM a 8:00 PM',
-      mapsGoogle: 'https://maps.google.com/?q=Av+Cerro+Sombrerete+1001+Cipreses+Queretaro',
+      mapsGoogle: 'https://maps.google.com/?q=VATOS+ALFA+Barber+Shop+Queretaro',
     };
   }
 );

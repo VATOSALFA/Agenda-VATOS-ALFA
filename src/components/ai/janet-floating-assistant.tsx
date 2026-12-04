@@ -928,7 +928,7 @@ export function JanetFloatingAssistant() {
   }
 
   const assistantDisplayName =
-    activeAgentMode === 'ceo' && isGeneralOwner ? 'Janet CEO' : 'Janet Gerencia';
+    activeAgentMode === 'ceo' && isGeneralOwner ? 'Janeth CEO' : 'Janeth Gerencia';
 
   const triggerFeedbackTone = (overrideTone?: NotificationToneId) => {
     if (!chatPrefs.soundAndVibration && !overrideTone) return;
@@ -1293,7 +1293,7 @@ export function JanetFloatingAssistant() {
         } catch (_) {}
       }
       toast({
-        title: 'Nueva conversación con Janet CEO',
+        title: 'Nueva conversación con Janeth CEO',
         description: 'Sesión ejecutiva reiniciada y lista.',
       });
     } else {
@@ -1306,7 +1306,7 @@ export function JanetFloatingAssistant() {
         } catch (_) {}
       }
       toast({
-        title: 'Nueva conversación con Janet Gerencia',
+        title: 'Nueva conversación con Janeth Gerencia',
         description: 'Sesión operativa reiniciada y lista.',
       });
     }
@@ -1413,12 +1413,12 @@ export function JanetFloatingAssistant() {
         const rawMsg = typeof err === 'string' ? err : err?.message;
         const isReactMinified = typeof rawMsg === 'string' && (rawMsg.includes('Minified React error') || rawMsg.includes('Server Components render'));
         const friendlyMessage = isReactMinified
-          ? 'Hubo una breve intermitencia al procesar con Janet CEO. Por favor intenta de nuevo.'
+          ? 'Hubo una breve intermitencia al procesar con Janeth CEO. Por favor intenta de nuevo.'
           : (rawMsg || 'No se pudo procesar tu instrucción.');
 
         toast({
           variant: 'destructive',
-          title: 'Janet CEO',
+          title: 'Janeth CEO',
           description: friendlyMessage,
         });
       } finally {
@@ -1486,19 +1486,19 @@ export function JanetFloatingAssistant() {
         toast({
           variant: 'destructive',
           title: 'Sistema actualizado',
-          description: 'Se desplegó una nueva versión de la app. Por favor recarga la página (F5) para sincronizar tu sesión de Janet.',
+          description: 'Se desplegó una nueva versión de la app. Por favor recarga la página (F5) para sincronizar tu sesión de Janeth.',
         });
       } else {
         console.error('Error en Janet Gerencia:', err);
         const rawMsg = typeof err === 'string' ? err : err?.message;
         const isReactMinified = typeof rawMsg === 'string' && (rawMsg.includes('Minified React error') || rawMsg.includes('Server Components render'));
         const friendlyMessage = isReactMinified
-          ? 'Hubo una breve intermitencia al procesar con Janet Gerencia. Por favor intenta de nuevo.'
+          ? 'Hubo una breve intermitencia al procesar con Janeth Gerencia. Por favor intenta de nuevo.'
           : (rawMsg || 'No se pudo procesar la solicitud operativa.');
 
         toast({
           variant: 'destructive',
-          title: 'Janet Gerencia',
+          title: 'Janeth Gerencia',
           description: friendlyMessage,
         });
       }
@@ -2043,8 +2043,8 @@ export function JanetFloatingAssistant() {
             className="btn-vatos-alfa relative w-14 h-14 sm:w-16 sm:h-16 rounded-full p-[1.5px] border-none overflow-hidden inline-flex items-center justify-center shadow-[0_4px_16px_rgba(0,0,0,0.5),0_0_14px_rgba(59,130,246,0.35)] hover:scale-105 active:scale-95 transition-transform cursor-grab active:cursor-grabbing outline-none select-none z-10"
             title={
               isGeneralOwner
-                ? 'Janet CEO · Arrastra para mover o toca para abrir'
-                : 'Janet Gerencia · Arrastra para mover o toca para abrir'
+                ? 'Janeth CEO · Arrastra para mover o toca para abrir'
+                : 'Janeth Gerencia · Arrastra para mover o toca para abrir'
             }
           >
             {/* 1. Haz de luz láser que recorre el contorno exterior exacto (idéntico a Button alfa y botón +) */}
@@ -2102,7 +2102,7 @@ export function JanetFloatingAssistant() {
                   type="button"
                   onClick={() => setIsJanetPhotoModalOpen(true)}
                   className="relative w-10 h-10 rounded-full p-[1.5px] overflow-hidden bg-[#0A132C] inline-flex items-center justify-center shrink-0 cursor-pointer hover:scale-105 transition-transform"
-                  title="Ver foto de perfil de Janet"
+                  title="Ver foto de perfil de Janeth"
                 >
                   <span
                     className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[260px] h-[260px] pointer-events-none animate-conic-laser z-0"
@@ -2192,7 +2192,7 @@ export function JanetFloatingAssistant() {
                       )}
                     >
                       <Sparkles className="mr-2 h-3.5 w-3.5 text-blue-400" />
-                      <span>Pantalla de Chat con Janet</span>
+                      <span>Pantalla de Chat con Janeth</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       onClick={() => setActiveTab('recordatorios')}
@@ -2227,7 +2227,7 @@ export function JanetFloatingAssistant() {
                           )}
                         >
                           <Sparkles className="mr-2 h-3.5 w-3.5 text-[#C5A880]" />
-                          <span>Modo Janet CEO (Dirección)</span>
+                          <span>Modo Janeth CEO (Dirección)</span>
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           onClick={() => {
@@ -2240,7 +2240,7 @@ export function JanetFloatingAssistant() {
                           )}
                         >
                           <ArrowRightLeft className="mr-2 h-3.5 w-3.5 text-blue-400" />
-                          <span>Modo Janet Gerencia (Bety)</span>
+                          <span>Modo Janeth Gerencia (Bety)</span>
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           asChild
@@ -2310,7 +2310,7 @@ export function JanetFloatingAssistant() {
                         <DropdownMenuItem
                           onClick={() =>
                             handleSend(
-                              'Envía una consigna a Janet Gerencia para recordar a Beatriz hacer inventario físico de productos y revisar insumos de barbería.'
+                              'Envía una consigna a Janeth Gerencia para recordar a Beatriz hacer inventario físico de productos y revisar insumos de barbería.'
                             )
                           }
                           className="rounded-lg text-xs cursor-pointer focus:bg-blue-500/20"
@@ -2496,12 +2496,12 @@ export function JanetFloatingAssistant() {
                     type="button"
                     onClick={() =>
                       handleSend(
-                        'Janet, revisa el inventario de productos y dime qué tenemos con stock bajo o agotado y qué recordatorios tengo pendientes.'
+                        'Janeth, revisa el inventario de productos y dime qué tenemos con stock bajo o agotado y qué recordatorios tengo pendientes.'
                       )
                     }
                     className="text-[11px] font-semibold text-blue-400 hover:underline cursor-pointer"
                   >
-                    Pedir reporte a Janet
+                    Pedir reporte a Janeth
                   </button>
                 </div>
 
@@ -2595,7 +2595,7 @@ export function JanetFloatingAssistant() {
                       <div className="w-7 h-7 rounded-full overflow-hidden shrink-0 border border-border/60 bg-slate-900 mt-0.5">
                         <img
                           src="/janet-avatar.png"
-                          alt="Janet"
+                          alt="Janeth"
                           className="w-full h-full object-cover"
                         />
                       </div>
@@ -2608,7 +2608,7 @@ export function JanetFloatingAssistant() {
                       >
                         <p className="font-bold text-foreground flex items-center gap-1.5">
                           <Sparkles className="h-3.5 w-3.5 text-[#C5A880] shrink-0" />
-                          <span>Hola, soy Janet CEO</span>
+                          <span>Hola, soy Janeth CEO</span>
                         </p>
                         <p className="text-muted-foreground">
                           Estoy lista para darte el Estado de Resultados en vivo, auditar movimientos de recepción, agendar o mover citas en la agenda, revisar disponibilidad o escuchar tus notas de voz.
@@ -2634,7 +2634,7 @@ export function JanetFloatingAssistant() {
                             <div className="w-6 h-6 rounded-full overflow-hidden shrink-0 border border-border/60 bg-slate-900 mb-0.5">
                               <img
                                 src="/janet-avatar.png"
-                                alt="Janet"
+                                alt="Janeth"
                                 className="w-full h-full object-cover"
                               />
                             </div>
@@ -2689,7 +2689,7 @@ export function JanetFloatingAssistant() {
                     <div className="w-7 h-7 rounded-full overflow-hidden shrink-0 border border-border/60 bg-slate-900 mt-0.5">
                       <img
                         src="/janet-avatar.png"
-                        alt="Janet"
+                        alt="Janeth"
                         className="w-full h-full object-cover"
                       />
                     </div>
@@ -2702,7 +2702,7 @@ export function JanetFloatingAssistant() {
                     >
                       <p className="font-bold text-foreground flex items-center gap-1.5">
                         <Sparkles className="h-3.5 w-3.5 text-[#C5A880] shrink-0" />
-                        <span>Hola Bety, soy Janet Gerencia</span>
+                        <span>Hola Bety, soy Janeth Gerencia</span>
                       </p>
                       <p className="text-muted-foreground">
                         Puedes escribirme o dictarme por nota de voz para agendar o reagendar citas, consultar disponibilidad de barberos, gestionar horarios y descansos, o revisar inventario y ventas.
@@ -2728,7 +2728,7 @@ export function JanetFloatingAssistant() {
                           <div className="w-6 h-6 rounded-full overflow-hidden shrink-0 border border-border/60 bg-slate-900 mb-0.5">
                             <img
                               src="/janet-avatar.png"
-                              alt="Janet"
+                              alt="Janeth"
                               className="w-full h-full object-cover"
                             />
                           </div>
@@ -2829,7 +2829,7 @@ export function JanetFloatingAssistant() {
                     <div className="w-6 h-6 rounded-full overflow-hidden shrink-0 border border-border/60 bg-slate-900">
                       <img
                         src="/janet-avatar.png"
-                        alt="Janet"
+                        alt="Janeth"
                         className="w-full h-full object-cover"
                       />
                     </div>
@@ -2926,7 +2926,7 @@ export function JanetFloatingAssistant() {
                       type="button"
                       onClick={handleFinishAndSendVoiceNote}
                       className="w-8 h-8 rounded-full bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center shrink-0 shadow-xs transition-colors cursor-pointer"
-                      title="Enviar nota de voz a Janet"
+                      title="Enviar nota de voz a Janeth"
                     >
                       <Send className="h-3.5 w-3.5" />
                     </button>
@@ -3032,7 +3032,7 @@ export function JanetFloatingAssistant() {
                           onClick={handleStartVoiceRecording}
                           disabled={isCurrentlySending}
                           className="h-8 w-8 rounded-lg text-slate-400 hover:text-foreground hover:bg-muted/40 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                          title="Dictar o grabar nota de voz a Janet"
+                          title="Dictar o grabar nota de voz a Janeth"
                         >
                           <Mic className="h-4 w-4" />
                         </button>
@@ -3198,7 +3198,7 @@ export function JanetFloatingAssistant() {
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-white">Cámara del Dispositivo en Vivo</p>
                       <p className="text-[11px] text-slate-400">
-                        Toma una foto al instante con tu cámara para que Janet la revise
+                        Toma una foto al instante con tu cámara para que Janeth la revise
                       </p>
                     </div>
                   </button>
@@ -3487,7 +3487,7 @@ export function JanetFloatingAssistant() {
 
                     <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between">
                       <span className="text-xs text-slate-200 font-medium">
-                        Sonido al recibir respuestas de Janet
+                        Sonido al recibir respuestas de Janeth
                       </span>
                       <Switch
                         checked={chatPrefs.soundAndVibration}
@@ -3624,7 +3624,7 @@ export function JanetFloatingAssistant() {
             {/* 1. Poster inicial idéntico al primer frame (cero parpadeos ni imágenes previas) */}
             <img
               src="/janeth-poster.jpg"
-              alt="Janet"
+              alt="Janeth"
               className="absolute inset-0 w-full h-full object-cover select-none pointer-events-none z-0"
             />
 
@@ -3701,7 +3701,7 @@ export function JanetFloatingAssistant() {
             {/* 4. Pie sutil de marca */}
             <div className="absolute bottom-4 left-4 right-4 z-20 text-center pointer-events-none">
               <span className="inline-block px-3 py-1 rounded-full bg-slate-950/70 backdrop-blur-md border border-slate-800/80 text-[10px] text-slate-300 font-medium">
-                Janet • En línea 24/7
+                Janeth • En línea 24/7
               </span>
             </div>
           </div>
@@ -3713,7 +3713,7 @@ export function JanetFloatingAssistant() {
         isOpen={isMicPermissionModalOpen}
         onOpenChange={setIsMicPermissionModalOpen}
         onPermissionGranted={() => handleStartVoiceRecording()}
-        assistantName={activeAgentMode === 'ceo' ? 'Janet CEO' : 'Janet Gerencia'}
+        assistantName={activeAgentMode === 'ceo' ? 'Janeth CEO' : 'Janeth Gerencia'}
       />
     </>
   );

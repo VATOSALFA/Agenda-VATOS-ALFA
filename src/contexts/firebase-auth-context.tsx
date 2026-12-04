@@ -174,6 +174,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const isAuthPage = pathname === '/login';
   const isMarketingPublicPage =
     pathname === '/' ||
+    pathname === '/reservar' ||
+    pathname.startsWith('/reservar/') ||
     pathname === '/blog' ||
     pathname.startsWith('/blog/') ||
     pathname === '/privacidad' ||

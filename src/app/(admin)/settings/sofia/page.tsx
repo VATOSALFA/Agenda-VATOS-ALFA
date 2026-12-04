@@ -1473,7 +1473,7 @@ function SofiaSettingsContent() {
                             <Bot className="w-3.5 h-3.5 text-blue-400" /> {settings.assistantName || 'Janeth'} • Vatos Alfa
                           </div>
                           <FormattedPreviewText
-                            text={(settings.chatReminderTemplate || defaultSofiaSettings.chatReminderTemplate || '')
+                            text={(settings.chatConfirmationTemplate || defaultSofiaSettings.chatConfirmationTemplate || '')
                               .replace(/{nombre}/g, 'Zeus')
                               .replace(/{fecha}/g, 'Hoy, 10 de Octubre')
                               .replace(/{hora}/g, '5:00 PM')
@@ -1481,7 +1481,7 @@ function SofiaSettingsContent() {
                               .replace(/{servicios}/g, 'Corte Clásico')
                               .replace(
                                 /{ubicacion}/g,
-                                '[Av. Cerro Sombrerete 1001, Col. Cipreses (Suc. Sombrerete)](https://maps.google.com/?q=VATOS+ALFA+Barber+Shop+Av+Cerro+Sombrerete+1001+Col+Cipreses)'
+                                '[VATOS ALFA Barber Shop — Sucursal](https://maps.google.com/?q=VATOS+ALFA+Barber+Shop+Queretaro)'
                               )}
                           />
                           <div className="flex flex-col sm:flex-row gap-1.5 pt-1 border-t border-white/10">

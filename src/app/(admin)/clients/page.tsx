@@ -464,9 +464,9 @@ export default function ClientsPage() {
 
   const [queryKey, setQueryKey] = useState(0);
 
-  const { data: clients, loading: clientsLoading } = useFirestoreQuery<Client>('clientes', queryKey);
-  const { data: locales, loading: localesLoading } = useFirestoreQuery<Local>('locales', queryKey);
-  const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales', queryKey);
+  const { data: clients, loading: clientsLoading } = useFirestoreQuery<Client>('clientes');
+  const { data: locales, loading: localesLoading } = useFirestoreQuery<Local>('locales');
+  const { data: professionals, loading: professionalsLoading } = useFirestoreQuery<Profesional>('profesionales');
   const { data: empresaData, loading: empresaLoading } = useFirestoreQuery<EmpresaSettings>('empresa', 'main', where('__name__', '==', 'main'));
   const logoUrl = empresaData?.[0]?.receipt_logo_url;
 
@@ -488,7 +488,7 @@ export default function ClientsPage() {
     return constraints;
   }, [activeFilters.dateRange]);
 
-  const { data: sales, loading: salesLoading } = useFirestoreQuery<Sale>('ventas', `sales-${queryKey}`, ...historyQueryConstraints);
+  const { data: sales, loading: salesLoading } = useFirestoreQuery<Sale>('ventas', 'clients-sales-recent', ...historyQueryConstraints);
 
   // LAZY LOAD STATE: Store history only when needed
   const [historicalSales, setHistoricalSales] = useState<Sale[]>([]);
@@ -834,16 +834,49 @@ export default function ClientsPage() {
       toast({ title: "Cargando historial...", description: "Obteniendo datos para filtros avanzados." });
 
       try {
+        // Evitar full-collection scans: acotar por rango de fechas, sucursal o últimos 2,500 registros recientes
+        const salesHistoryConstraints: any[] = [];
+        const reservationsHistoryConstraints: any[] = [];
+
+        if (dateRange?.from) {
+          salesHistoryConstraints.push(where('fecha_hora_venta', '>=', Timestamp.fromDate(startOfDay(dateRange.from))));
+          reservationsHistoryConstraints.push(where('fecha', '>=', format(dateRange.from, 'yyyy-MM-dd')));
+          if (dateRange?.to) {
+            salesHistoryConstraints.push(where('fecha_hora_venta', '<=', Timestamp.fromDate(endOfDay(dateRange.to))));
+            reservationsHistoryConstraints.push(where('fecha', '<=', format(dateRange.to, 'yyyy-MM-dd')));
+          }
+          salesHistoryConstraints.push(limit(2500));
+          reservationsHistoryConstraints.push(limit(2500));
+        } else if (
+          localFilter !== 'todos' &&
+          inactiveTimeFilter === 'todos' &&
+          topSpentFilter === 'todos'
+        ) {
+          salesHistoryConstraints.push(where('local_id', '==', localFilter), limit(2000));
+          if (professionalFilter !== 'todos') {
+            reservationsHistoryConstraints.push(where('local_id', '==', localFilter), limit(2000));
+          }
+        } else {
+          salesHistoryConstraints.push(orderBy('fecha_hora_venta', 'desc'), limit(2500));
+          if (professionalFilter !== 'todos' || inactiveTimeFilter !== 'todos') {
+            reservationsHistoryConstraints.push(orderBy('fecha', 'desc'), limit(2500));
+          }
+        }
+
         const [salesSnap, reservationsSnap] = await Promise.all([
-          getDocs(collection(db, 'ventas')),
-          getDocs(collection(db, 'reservas'))
+          getDocs(query(collection(db, 'ventas'), ...salesHistoryConstraints)),
+          reservationsHistoryConstraints.length > 0
+            ? getDocs(query(collection(db, 'reservas'), ...reservationsHistoryConstraints))
+            : Promise.resolve(null),
         ]);
 
         const salesData = salesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Sale));
-        const reservationsData = reservationsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Reservation));
+        const reservationsData = reservationsSnap
+          ? reservationsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Reservation))
+          : historicalReservations;
 
         setHistoricalSales(salesData);
-        setHistoricalReservations(reservationsData);
+        if (reservationsSnap) setHistoricalReservations(reservationsData);
         setHasLoadedHistory(true);
       } catch (error) {
         console.error("Error loading history for filters:", error);
@@ -1493,11 +1526,11 @@ export default function ClientsPage() {
     let reservationsForReport = historicalReservations;
 
     if (!hasLoadedHistory && db) {
-      toast({ title: "Cargando historial completo...", description: "Necesario para el reporte." });
+      toast({ title: "Cargando historial...", description: "Obteniendo datos recientes para el reporte." });
       try {
         const [salesSnap, reservationsSnap] = await Promise.all([
-          getDocs(collection(db, 'ventas')),
-          getDocs(collection(db, 'reservas'))
+          getDocs(query(collection(db, 'ventas'), orderBy('fecha_hora_venta', 'desc'), limit(3000))),
+          getDocs(query(collection(db, 'reservas'), orderBy('fecha', 'desc'), limit(3000)))
         ]);
         salesForReport = salesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Sale));
         reservationsForReport = reservationsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Reservation));
@@ -2517,7 +2550,10 @@ export default function ClientsPage() {
         <ClientDetailModal
           client={clients.find(c => c.id === selectedClient.id) || selectedClient}
           isOpen={isDetailModalOpen}
-          onOpenChange={setIsDetailModalOpen}
+          onOpenChange={(open) => {
+            setIsDetailModalOpen(open);
+            if (!open) setSelectedClient(null);
+          }}
           onNewReservation={() => {
             setIsDetailModalOpen(false);
             setReservationInitialData({

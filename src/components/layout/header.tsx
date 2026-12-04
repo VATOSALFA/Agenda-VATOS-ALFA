@@ -74,9 +74,9 @@ import { ExternalLink, WifiOff } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useFeatures } from '@/hooks/use-features';
-import { useMemo } from 'react';
+import { useMemo, useCallback } from 'react';
 import { useNetworkStatus } from '@/hooks/use-network-status';
-import { collection, query, where, or, onSnapshot, doc } from 'firebase/firestore';
+import { collection, query, where, or, limit, onSnapshot, doc } from 'firebase/firestore';
 import { playStrongNotificationAlert, initAudioUnlock, getAudioSettings, setAudioSettings, applyFontSizeScale } from '@/lib/notification-sound';
 
 // Removed top-level mainNavLinks
@@ -136,7 +136,7 @@ export default function Header() {
   const { enableBarberDashboard } = useFeatures();
   const isOnline = useNetworkStatus();
 
-  const canSee = (permission: string | string[]) => {
+  const canSee = useCallback((permission: string | string[]) => {
     if (!user || !user.permissions) return false;
 
     // Admin always has all permissions EXCEPT FOR personal views unless explicitly granted
@@ -150,7 +150,7 @@ export default function Header() {
       return permission.some(p => user.permissions!.includes(p));
     }
     return user.permissions.includes(permission);
-  }
+  }, [user?.permissions, user?.role]);
 
   const canSeeAny = (permissions: (string | string[] | undefined)[]) => {
     if (!user || !user.permissions) return false;
@@ -245,11 +245,21 @@ export default function Header() {
 
     const now = new Date();
     const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const horizon = new Date(now.getTime() + 45 * 24 * 60 * 60 * 1000);
+    const horizonStr = `${horizon.getFullYear()}-${String(horizon.getMonth() + 1).padStart(2, '0')}-${String(horizon.getDate()).padStart(2, '0')}`;
 
     isInitialSnapshotRef.current = true;
     knownAppointmentIdsRef.current = new Set();
 
-    const q = query(collection(db, 'reservas'), where('fecha', '>=', todayStr));
+    const notifConstraints = [
+      where('fecha', '>=', todayStr),
+      where('fecha', '<=', horizonStr),
+      ...(myProfessional.local_id && user?.role !== 'Administrador general'
+        ? [where('local_id', '==', myProfessional.local_id)]
+        : []),
+      limit(200),
+    ];
+    const q = query(collection(db, 'reservas'), ...notifConstraints);
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {

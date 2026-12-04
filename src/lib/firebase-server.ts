@@ -68,5 +68,13 @@ function getAuth() {
   return admin.auth(app);
 }
 
+function getMessaging() {
+  const app = firebaseAdminApp || initializeFirebaseAdmin();
+  if (!app) {
+    throw new Error("Firebase Admin SDK no está inicializado. No se puede acceder a Messaging.");
+  }
+  return admin.messaging(app);
+}
+
 // Exportar las funciones para obtener las instancias
-export { getDb, getAuth };
+export { getDb, getAuth, getMessaging };

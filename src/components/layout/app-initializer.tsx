@@ -2,13 +2,27 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { NewReservationForm } from '@/components/reservations/new-reservation-form';
-import { BlockScheduleForm } from '@/components/reservations/block-schedule-form';
-import { NewSaleSheet } from '@/components/sales/new-sale-sheet';
-import { QRScannerModal } from '@/components/qr/qr-scanner-modal';
+import dynamic from 'next/dynamic';
 import { useAuth } from '@/contexts/firebase-auth-context';
 import { useLocal } from '@/contexts/local-context';
 import { useFirestoreQuery } from '@/hooks/use-firestore';
+
+const NewReservationForm = dynamic(
+  () => import('@/components/reservations/new-reservation-form').then((m) => m.NewReservationForm),
+  { ssr: false }
+);
+const BlockScheduleForm = dynamic(
+  () => import('@/components/reservations/block-schedule-form').then((m) => m.BlockScheduleForm),
+  { ssr: false }
+);
+const NewSaleSheet = dynamic(
+  () => import('@/components/sales/new-sale-sheet').then((m) => m.NewSaleSheet),
+  { ssr: false }
+);
+const QRScannerModal = dynamic(
+  () => import('@/components/qr/qr-scanner-modal').then((m) => m.QRScannerModal),
+  { ssr: false }
+);
 
 export default function AppInitializer() {
   const { user } = useAuth();
@@ -28,8 +42,7 @@ export default function AppInitializer() {
   const [qrScannerFromCashbox, setQrScannerFromCashbox] = useState(false);
 
   const [saleTrigger, setSaleTrigger] = useState(0);
-  const [queryKey, setQueryKey] = useState(0);
-  const onDataRefresh = () => setQueryKey(prev => prev + 1);
+  const onDataRefresh = () => {};
 
 
   useEffect(() => {

@@ -8,6 +8,7 @@ import { ai } from '@/ai/genkit';
 import { getDb } from '@/lib/firebase-server';
 import { sanitizeExternalUntrustedText } from '@/lib/ai/ceo-security';
 import { getMexicoDateInfo } from '@/lib/ai/agent-utils';
+import { DEFAULT_BOOKING_RULES, isOpeningHourTime, type ReglasReservasConfig } from '@/lib/booking-rules';
 import { resolveActiveBranchLocation } from '@/lib/branch-location-helper';
 import { parseClientCustomDuration } from '@/lib/client-notes-helper';
 import {
@@ -1592,19 +1593,39 @@ export const agendarCitaSucursalTool = ai.defineTool(
     }
     const { service, startMins, horaFin } = slotValidation;
 
-    // 5. Evaluar Reglas de Anticipo (10:00 a 10:30 AM, >= $190.00 MXN, 2+ inasistencias, o cliente exento)
-    const isOpeningSlot = startMins >= 600 && startMins <= 630;
-    const isHighAmount = service.price >= 190;
-    const isNoShowPenalized = client.citasNoAsistidas >= 2;
+    // 5. Evaluar Reglas de Anticipo dinámicamente desde configuracion/reglas_reservas
+    let reglas: ReglasReservasConfig = { ...DEFAULT_BOOKING_RULES };
+    try {
+      const [reglasSnap, servCfgSnap] = await Promise.all([
+        db.collection('configuracion').doc('reglas_reservas').get(),
+        db.collection('configuracion').doc('servicios').get(),
+      ]);
+      const rawCfg = reglasSnap.exists ? reglasSnap.data() : (servCfgSnap.exists ? servCfgSnap.data() : null);
+      if (rawCfg) reglas = { ...DEFAULT_BOOKING_RULES, ...rawCfg };
+    } catch (_) {}
+
+    const minThreshold = Number(reglas.anticipo_monto_minimo) > 0 ? Number(reglas.anticipo_monto_minimo) : 190;
+    const defaultPct = Number(reglas.anticipo_porcentaje_defecto) > 0 ? Number(reglas.anticipo_porcentaje_defecto) : 50;
+    const openStart = reglas.anticipo_horario_apertura_hora || '10:00';
+    const openEnd = reglas.anticipo_horario_apertura_hora_fin || '10:30';
+    const openPct = Number(reglas.anticipo_horario_apertura_porcentaje) > 0 ? Number(reglas.anticipo_horario_apertura_porcentaje) : defaultPct;
+    const maxFaltas = Math.max(1, Number(reglas.max_inasistencias_permitidas) || 2);
+    const penaltyPct = Number(reglas.penalizacion_anticipo_porcentaje) > 0 ? Number(reglas.penalizacion_anticipo_porcentaje) : defaultPct;
+
+    const horaInicioStr = `${String(Math.floor(startMins / 60)).padStart(2, '0')}:${String(startMins % 60).padStart(2, '0')}`;
+    const isOpeningSlot = reglas.anticipo_horario_apertura_activo !== false && isOpeningHourTime(horaInicioStr, openStart, openEnd);
+    const isHighAmount = reglas.anticipo_monto_minimo_activo !== false && service.price >= minThreshold;
+    const isNoShowPenalized = reglas.penalizacion_inasistencias_activa !== false && client.citasNoAsistidas >= maxFaltas;
     const rawNeedsDeposit = isOpeningSlot || isHighAmount || isNoShowPenalized;
 
     const depositReason = isNoShowPenalized
       ? `historial de ${client.citasNoAsistidas} inasistencias`
       : isOpeningSlot
-        ? 'franja de apertura (10:00 a 10:30 AM)'
-        : 'importe igual o mayor a $190.00 MXN';
+        ? `franja de apertura (${openStart} a ${openEnd} AM)`
+        : `importe igual o mayor a $${minThreshold.toFixed(2)} MXN`;
 
-    const expectedDeposit = Math.ceil(service.price * 0.5);
+    const activePct = isNoShowPenalized ? penaltyPct : (isOpeningSlot ? openPct : defaultPct);
+    const expectedDeposit = Math.ceil(service.price * (activePct / 100));
     let finalRequiresDeposit = false;
     let finalEstado = 'Reservado';
     let finalPagoEstado = 'Pendiente';
@@ -2083,11 +2104,31 @@ export const reagendarCitaSucursalTool = ai.defineTool(
       } catch (_) {}
     }
 
-    const isOpeningSlot = startMins >= 600 && startMins <= 630;
-    const isHighAmount = finalPrice >= 190;
-    const isNoShowPenalized = clientNoShows >= 2;
+    let reglasEdit: ReglasReservasConfig = { ...DEFAULT_BOOKING_RULES };
+    try {
+      const [reglasSnap, servCfgSnap] = await Promise.all([
+        db.collection('configuracion').doc('reglas_reservas').get(),
+        db.collection('configuracion').doc('servicios').get(),
+      ]);
+      const rawCfg = reglasSnap.exists ? reglasSnap.data() : (servCfgSnap.exists ? servCfgSnap.data() : null);
+      if (rawCfg) reglasEdit = { ...DEFAULT_BOOKING_RULES, ...rawCfg };
+    } catch (_) {}
+
+    const editMinThreshold = Number(reglasEdit.anticipo_monto_minimo) > 0 ? Number(reglasEdit.anticipo_monto_minimo) : 190;
+    const editDefaultPct = Number(reglasEdit.anticipo_porcentaje_defecto) > 0 ? Number(reglasEdit.anticipo_porcentaje_defecto) : 50;
+    const editOpenStart = reglasEdit.anticipo_horario_apertura_hora || '10:00';
+    const editOpenEnd = reglasEdit.anticipo_horario_apertura_hora_fin || '10:30';
+    const editOpenPct = Number(reglasEdit.anticipo_horario_apertura_porcentaje) > 0 ? Number(reglasEdit.anticipo_horario_apertura_porcentaje) : editDefaultPct;
+    const editMaxFaltas = Math.max(1, Number(reglasEdit.max_inasistencias_permitidas) || 2);
+    const editPenaltyPct = Number(reglasEdit.penalizacion_anticipo_porcentaje) > 0 ? Number(reglasEdit.penalizacion_anticipo_porcentaje) : editDefaultPct;
+
+    const editHoraInicioStr = `${String(Math.floor(startMins / 60)).padStart(2, '0')}:${String(startMins % 60).padStart(2, '0')}`;
+    const isOpeningSlot = reglasEdit.anticipo_horario_apertura_activo !== false && isOpeningHourTime(editHoraInicioStr, editOpenStart, editOpenEnd);
+    const isHighAmount = reglasEdit.anticipo_monto_minimo_activo !== false && finalPrice >= editMinThreshold;
+    const isNoShowPenalized = reglasEdit.penalizacion_inasistencias_activa !== false && clientNoShows >= editMaxFaltas;
     const rawNeedsDeposit = isOpeningSlot || isHighAmount || isNoShowPenalized;
-    const expectedDeposit = Math.ceil(finalPrice * 0.5);
+    const editActivePct = isNoShowPenalized ? editPenaltyPct : (isOpeningSlot ? editOpenPct : editDefaultPct);
+    const expectedDeposit = Math.ceil(finalPrice * (editActivePct / 100));
 
     let nextEstado = resData.estado || 'Reservado';
     let nextPagoEstado = resData.pago_estado || 'Pendiente';

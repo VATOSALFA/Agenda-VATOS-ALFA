@@ -98,6 +98,24 @@ export function SendConfirmationModal({
     return String((reservation as any).servicio || 'Servicio de Barbería').trim();
   }, [reservation]);
 
+  const alreadyPaidAmount = useMemo(() => {
+    if (!reservation) return 0;
+    const isPaidStatus =
+      reservation.pago_estado === 'deposit_paid' ||
+      reservation.pago_estado === 'anticipo_pagado';
+    if (!isPaidStatus) return 0;
+    return Math.max(
+      0,
+      Number(
+        (reservation as any).anticipo_pagado ??
+        (reservation as any).anticipoPagado ??
+        (reservation as any).monto_anticipo ??
+        (reservation as any).monto_pagado_real ??
+        0
+      )
+    );
+  }, [reservation]);
+
   const totalReservationAmount = useMemo(() => {
     if (!reservation) return 0;
     const itemsSum = Array.isArray(reservation.items)
@@ -108,17 +126,23 @@ export function SendConfirmationModal({
 
   const depositAmount = useMemo(() => {
     if (!reservation) return 0;
-    if ((reservation as any).anticipo_esperado && (reservation as any).anticipo_esperado > 0) {
-      return Number((reservation as any).anticipo_esperado);
+    const requiredTotal = Math.max(
+      Number((reservation as any).anticipo_esperado || 0),
+      Number(reservation.monto_anticipo || 0),
+      alreadyPaidAmount > 0 ? Math.round(totalReservationAmount * 0.5) : 0
+    );
+    if (alreadyPaidAmount > 0) {
+      return Math.max(0, requiredTotal - alreadyPaidAmount);
     }
-    if (reservation.monto_anticipo && reservation.monto_anticipo > 0) {
-      return Number(reservation.monto_anticipo);
+    if (requiredTotal > 0) {
+      return requiredTotal;
     }
     return Math.round(totalReservationAmount * 0.5) || 200;
-  }, [reservation, totalReservationAmount]);
+  }, [reservation, totalReservationAmount, alreadyPaidAmount]);
 
-  const canSwitchToFullLink = isDepositRequired && totalReservationAmount > depositAmount + 0.01;
-  const activeChargeAmount = (linkMode === 'full' && canSwitchToFullLink) ? totalReservationAmount : depositAmount;
+  const remainingTotalAmount = Math.max(0, totalReservationAmount - alreadyPaidAmount);
+  const canSwitchToFullLink = isDepositRequired && remainingTotalAmount > depositAmount + 0.01;
+  const activeChargeAmount = (linkMode === 'full' && canSwitchToFullLink) ? remainingTotalAmount : depositAmount;
   const shortPaymentLink = useMemo(() => {
     if (!reservation?.id) return '';
     const amountTag = Math.round(Number(activeChargeAmount || 0));
@@ -207,7 +231,7 @@ export function SendConfirmationModal({
         const clientLastName = reservation.customer?.apellido || '';
         const clientEmail = reservation.customer?.correo || (reservation as any).cliente_email || '';
         const clientPhone = reservation.customer?.telefono || (reservation as any).cliente_telefono || '';
-        const targetAmount = currentMode === 'full' ? totalReservationAmount : depositAmount;
+        const targetAmount = currentMode === 'full' ? remainingTotalAmount : depositAmount;
 
         const res = await fetch('/api/mercadopago/preference', {
           method: 'POST',

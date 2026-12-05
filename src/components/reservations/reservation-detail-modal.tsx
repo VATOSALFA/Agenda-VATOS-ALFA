@@ -999,21 +999,45 @@ export function ReservationDetailModal({
   );
   const isConcluded = reservation.pago_estado === 'Pagado' && (isPastDate || isFullyPaidAndAttended);
 
-  // Determinar si la cita realmente requiere anticipo (por inasistencias, franja de apertura 10:00 a 10:30 AM, regla >= $190 o estado)
+  // Determinar si la cita realmente requiere anticipo (por inasistencias, franja de apertura 10:00 a 10:30 AM, regla >= umbral o estado)
+  const isOpeningRuleRequired = Boolean(
+    bookingRules.anticipo_horario_apertura_activo !== false &&
+    isOpeningHourTime(
+      reservation.hora_inicio,
+      bookingRules.anticipo_horario_apertura_hora || '10:00',
+      bookingRules.anticipo_horario_apertura_hora_fin || '10:30'
+    )
+  );
+  const isAmountRuleRequired = Boolean(
+    bookingRules.anticipo_monto_minimo_activo !== false &&
+    totalAmount >= (Number(bookingRules.anticipo_monto_minimo) || 190)
+  );
   const isAnticipoRequired = !isReservationExempt && Boolean(
     hasUnattendedAlert ||
     reservation.requiere_anticipo ||
     reservation.pago_estado === 'pendiente_anticipo' ||
     (rawExpectedDepositAmount > 0 && reservation.pago_estado !== 'Pagado' && !isDepositPaid) ||
-    (bookingRules.anticipo_horario_apertura_activo !== false && isOpeningHourTime(reservation.hora_inicio, bookingRules.anticipo_horario_apertura_hora || '10:00', bookingRules.anticipo_horario_apertura_hora_fin || '10:30') && reservation.pago_estado !== 'Pagado' && !isDepositPaid) ||
-    (bookingRules.anticipo_monto_minimo_activo !== false && totalAmount >= (Number(bookingRules.anticipo_monto_minimo) || 190) && reservation.pago_estado !== 'Pagado' && !isDepositPaid)
+    (isOpeningRuleRequired && reservation.pago_estado !== 'Pagado' && !isDepositPaid) ||
+    (isAmountRuleRequired && reservation.pago_estado !== 'Pagado' && !isDepositPaid)
   );
   const fallbackDepositPct = hasUnattendedAlert
     ? (Number(bookingRules.penalizacion_anticipo_porcentaje) || 50)
+    : isOpeningRuleRequired
+    ? (Number(bookingRules.anticipo_horario_apertura_porcentaje || bookingRules.anticipo_porcentaje_defecto) || 50)
     : (Number(bookingRules.anticipo_porcentaje_defecto) || 50);
-  const expectedDepositAmount = rawExpectedDepositAmount > 0
-    ? rawExpectedDepositAmount
-    : (isAnticipoRequired && totalAmount > 0 ? Math.round(totalAmount * (fallbackDepositPct / 100)) : 0);
+  const ruleExpectedDeposit = (!isReservationExempt && reservation.pago_estado !== 'Pagado' && (hasUnattendedAlert || isOpeningRuleRequired || isAmountRuleRequired) && totalAmount > 0)
+    ? Math.round(totalAmount * (fallbackDepositPct / 100))
+    : 0;
+  const expectedDepositAmount = Math.max(
+    rawExpectedDepositAmount,
+    ruleExpectedDeposit,
+    (isAnticipoRequired && totalAmount > 0 && rawExpectedDepositAmount <= 0)
+      ? Math.round(totalAmount * (fallbackDepositPct / 100))
+      : 0
+  );
+  const depositRemaining = (!isReservationExempt && reservation.pago_estado !== 'Pagado')
+    ? Math.max(0, expectedDepositAmount - depositAmount)
+    : 0;
 
   // Tolerancia de 30 minutos para anticipo
   const rawTol = Number(bookingRules.tolerancia_anticipo_minutos) || 30;
@@ -1695,9 +1719,16 @@ export function ReservationDetailModal({
                             Liquidada al 100%: <strong className="text-blue-400">${Math.max(Number(totalAmount || 0), Number((reservation as any).monto_pagado_real || 0)).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</strong>
                           </span>
                         ) : depositAmount > 0 ? (
-                          <span className="block text-[11px] text-muted-foreground font-sans">
-                            Anticipo pagado: <strong className="text-blue-400">${Number(depositAmount).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</strong>
-                          </span>
+                          <div className="space-y-0.5">
+                            <span className="block text-[11px] text-muted-foreground font-sans">
+                              Anticipo pagado: <strong className="text-blue-400">${Number(depositAmount).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</strong>
+                            </span>
+                            {depositRemaining > 0.01 && (
+                              <span className="block text-[11px] text-red-400 font-sans font-medium">
+                                Requerido ({fallbackDepositPct}%): ${Number(expectedDepositAmount).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} • Falta: <strong>${Number(depositRemaining).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</strong>
+                              </span>
+                            )}
+                          </div>
                         ) : expectedDepositAmount > 0 && isAnticipoRequired ? (
                           <span className="block text-[11px] text-muted-foreground font-sans">
                             Anticipo requerido: <strong className="text-red-400">${Number(expectedDepositAmount).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</strong>
@@ -1729,7 +1760,7 @@ export function ReservationDetailModal({
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {isAnticipoRequired && (
+                        {(isAnticipoRequired || depositRemaining > 0.01) && (
                           <div className="flex items-center justify-between bg-muted/40 border border-border/70 p-2 rounded-xl text-xs col-span-1 sm:col-span-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <CreditCard className="w-4 h-4 text-blue-400 shrink-0" />
@@ -2017,17 +2048,17 @@ export function ReservationDetailModal({
                     </Button>
                   )}
                 </div>
-              ) : reservation.estado !== 'Cancelado' && reservation.pago_estado !== 'Pagado' && !isDepositPaid ? (
+              ) : reservation.estado !== 'Cancelado' && reservation.pago_estado !== 'Pagado' && (!isDepositPaid || depositRemaining > 0.01) ? (
                 <>
-                  {/* SOLO se muestra el botón de Link SPEI si la cita realmente requiere anticipo */}
-                  {isAnticipoRequired && (
+                  {/* SOLO se muestra el botón de Link SPEI si la cita realmente requiere anticipo o tiene complemento pendiente */}
+                  {(isAnticipoRequired || depositRemaining > 0.01) && (
                     <Button
                       variant="outline"
                       size="sm"
                       className="rounded-xl border-border/80 hover:bg-muted font-bold text-xs h-9 px-2.5"
                       onClick={() => setIsDepositLinkModalOpen(true)}
                     >
-                      <Link2 className="mr-1 h-3.5 w-3.5 text-blue-400" /> Link SPEI
+                      <Link2 className="mr-1 h-3.5 w-3.5 text-blue-400" /> {isDepositPaid ? `Link Complemento ($${depositRemaining.toFixed(0)})` : 'Link SPEI'}
                     </Button>
                   )}
 
@@ -2037,7 +2068,7 @@ export function ReservationDetailModal({
                     className="rounded-xl border-border hover:bg-muted font-bold text-xs h-9 px-2.5"
                     onClick={() => setIsDepositModalOpen(true)}
                   >
-                    <DollarSign className="mr-1 h-3.5 w-3.5 text-blue-400" /> Registrar Anticipo
+                    <DollarSign className="mr-1 h-3.5 w-3.5 text-blue-400" /> {isDepositPaid ? `Completar Anticipo ($${depositRemaining.toFixed(0)})` : 'Registrar Anticipo'}
                   </Button>
                 </>
               ) : null}

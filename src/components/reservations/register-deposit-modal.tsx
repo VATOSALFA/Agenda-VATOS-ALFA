@@ -94,13 +94,37 @@ export function RegisterDepositModal({
     return sum;
   }, [reservation, services]);
 
-  const minDeposit = Math.round(total * 0.5 * 100) / 100;
+  const alreadyPaid = useMemo(() => {
+    if (!reservation) return 0;
+    const isPaidState =
+      reservation.pago_estado === 'deposit_paid' ||
+      reservation.pago_estado === 'anticipo_pagado';
+    if (!isPaidState) return 0;
+    return Math.max(
+      0,
+      Number(
+        (reservation as any).anticipo_pagado ??
+        (reservation as any).anticipoPagado ??
+        (reservation as any).monto_anticipo ??
+        (reservation as any).monto_pagado_real ??
+        0
+      )
+    );
+  }, [reservation]);
+
+  const totalRequiredDeposit = Math.max(
+    Number((reservation as any)?.anticipo_esperado || 0),
+    Math.round(total * 0.5 * 100) / 100
+  );
+  const minDeposit = alreadyPaid > 0
+    ? Math.max(0, Math.round((totalRequiredDeposit - alreadyPaid) * 100) / 100)
+    : totalRequiredDeposit;
+  const maxDeposit = Math.max(0, Math.round((total - alreadyPaid) * 100) / 100);
 
   useEffect(() => {
     if (isOpen) {
       if (total > 0) {
-        const calculatedMin = Math.round(total * 0.5 * 100) / 100;
-        setAmountStr(calculatedMin.toString());
+        setAmountStr(minDeposit.toString());
       } else {
         setAmountStr('0');
       }
@@ -115,7 +139,7 @@ export function RegisterDepositModal({
         unsubscribeRef.current = undefined;
       }
     };
-  }, [isOpen, total]);
+  }, [isOpen, total, minDeposit]);
 
   const handleCancelTerminalWait = async () => {
     if (unsubscribeRef.current) {
@@ -145,11 +169,11 @@ export function RegisterDepositModal({
       return;
     }
     if (total > 0 && amount < minDeposit) {
-      setError(`El anticipo debe ser de al menos $${minDeposit.toFixed(2)} (50% del total).`);
+      setError(`El anticipo debe ser de al menos $${minDeposit.toFixed(2)}.`);
       return;
     }
-    if (total > 0 && amount > total) {
-      setError(`El anticipo no puede ser mayor al total ($${total.toFixed(2)}).`);
+    if (total > 0 && amount > maxDeposit) {
+      setError(`El monto no puede ser mayor al saldo restante ($${maxDeposit.toFixed(2)}).`);
       return;
     }
 
@@ -221,7 +245,7 @@ export function RegisterDepositModal({
   if (!reservation) return null;
 
   const depositAmount = parseFloat(amountStr) || 0;
-  const remainingBalance = Math.max(0, total - depositAmount);
+  const remainingBalance = Math.max(0, total - alreadyPaid - depositAmount);
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => {
@@ -309,8 +333,14 @@ export function RegisterDepositModal({
                   <span className="text-muted-foreground">Total del Servicio:</span>
                   <span className="font-bold text-foreground font-sans">${total.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</span>
                 </div>
+                {alreadyPaid > 0 && (
+                  <div className="flex justify-between items-center text-muted-foreground">
+                    <span>Anticipo ya pagado:</span>
+                    <span className="font-semibold text-foreground font-sans">${alreadyPaid.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</span>
+                  </div>
+                )}
                 <div className="flex justify-between items-center text-blue-400 font-semibold pt-1 border-t border-border/50">
-                  <span>Mínimo Requerido (50%):</span>
+                  <span>{alreadyPaid > 0 ? 'Complemento Requerido (50%):' : 'Mínimo Requerido (50%):'}</span>
                   <span className="font-sans">${minDeposit.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MXN</span>
                 </div>
               </div>
@@ -326,7 +356,7 @@ export function RegisterDepositModal({
                     type="number"
                     step="0.01"
                     min={minDeposit}
-                    max={total > 0 ? total : undefined}
+                    max={total > 0 ? maxDeposit : undefined}
                     value={amountStr}
                     onChange={(e) => setAmountStr(e.target.value)}
                     className="pl-7 h-10 font-bold text-base font-sans border-primary/30 focus-visible:ring-primary rounded-xl"

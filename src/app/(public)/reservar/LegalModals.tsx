@@ -1,20 +1,26 @@
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { ExternalLink, ShieldCheck, FileText, X } from 'lucide-react';
+import { formatBookingPolicyText } from '@/lib/booking-rules';
 
 export function LegalModals({
     privacyModalOpen,
     setPrivacyModalOpen,
     termsModalOpen,
     setTermsModalOpen,
-    websiteSettings
+    websiteSettings,
+    bookingRules
 }: {
     privacyModalOpen: boolean;
     setPrivacyModalOpen: (open: boolean) => void;
     termsModalOpen: boolean;
     setTermsModalOpen: (open: boolean) => void;
     websiteSettings: any;
+    bookingRules?: any;
 }) {
+    const formattedTerms = websiteSettings.termsText
+        ? formatBookingPolicyText(websiteSettings.termsText, bookingRules)
+        : '';
     return (
         <>
             {/* Modal: Aviso de Privacidad */}
@@ -94,7 +100,7 @@ export function LegalModals({
 
                     {/* Contenido con scrollbar estilizado */}
                     <div className="flex-1 overflow-y-auto p-4 sm:p-6 text-foreground/90 leading-relaxed text-xs sm:text-sm whitespace-pre-line">
-                        {websiteSettings.termsText || 'Sin términos y condiciones definidos.'}
+                        {formattedTerms || 'Sin términos y condiciones definidos.'}
                     </div>
 
                     {/* Footer */}

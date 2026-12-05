@@ -226,6 +226,7 @@ export function NewReservationForm({
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const [clientSearchTerm, setClientSearchTerm] = useState('');
   const [depositPaid, setDepositPaid] = useState<boolean>(false);
+  const [existingPaidDepositAmount, setExistingPaidDepositAmount] = useState<number>(0);
   const [depositMethod, setDepositMethod] = useState<string>('efectivo');
   const [manualDepositAmount, setManualDepositAmount] = useState<string>('');
   const [manualDepositEnabled, setManualDepositEnabled] = useState<boolean>(false);
@@ -480,20 +481,56 @@ export function NewReservationForm({
     return itemsSum;
   }, [watchedPrice, watchedItems, servicesMap, products]);
 
+  const computeSpecificServiceDeposit = useCallback((itemsList: any[], svcMap: Map<string, ServiceType>) => {
+    let sum = 0;
+    (itemsList || []).forEach((item: any) => {
+      const svcId = item?.servicio || item?.id;
+      const svc = svcId ? svcMap.get(svcId) : undefined;
+      if (!svc) return;
+      const price = Number(item?.precio ?? svc.price) || 0;
+      const pType = (svc as any).payment_type || 'no-payment';
+      if (pType === 'online-deposit') {
+        const amountType = (svc as any).payment_amount_type || '%';
+        const amountVal = Number((svc as any).payment_amount_value ?? 0);
+        if (amountType === '$' && amountVal > 0) {
+          sum += Math.min(amountVal, price);
+        } else if (amountType === '%' && amountVal > 0) {
+          sum += price * (amountVal / 100);
+        } else {
+          sum += price * 0.5;
+        }
+      } else if (pType === 'full-payment') {
+        sum += price;
+      }
+    });
+    return Math.round(sum * 100) / 100;
+  }, []);
+
+  const specificServiceDepositSum = useMemo(
+    () => computeSpecificServiceDeposit(watchedItems || [], servicesMap),
+    [watchedItems, servicesMap, computeSpecificServiceDeposit]
+  );
+
   const isAnticipoRequiredDueToOpeningHour = !isClientExempt && isOpeningHourRuleActive && isOpeningHourSelected;
   const isAnticipoRequiredDueToAmount = !isClientExempt && isMontoMinimoActive && montoMinimoThreshold > 0 && currentTotal >= montoMinimoThreshold;
-  const isAnticipoRequired = !isClientExempt && (isAnticipoRequiredDueToHistory || isAnticipoRequiredDueToOpeningHour || isAnticipoRequiredDueToAmount);
+  const isAnticipoRequiredDueToService = !isClientExempt && specificServiceDepositSum > 0;
+  const isAnticipoRequired = !isClientExempt && (isAnticipoRequiredDueToHistory || isAnticipoRequiredDueToOpeningHour || isAnticipoRequiredDueToAmount || isAnticipoRequiredDueToService);
 
   const depositAmountCalculated = useMemo(() => {
+    const hasPercentageRule = isAnticipoRequiredDueToHistory || isAnticipoRequiredDueToOpeningHour || isAnticipoRequiredDueToAmount;
     const pct = isAnticipoRequiredDueToHistory
       ? penalizacionPorcentaje
       : isAnticipoRequiredDueToOpeningHour
       ? openingHourPorcentaje
       : anticipoPorcentajeDefecto;
+    if (hasPercentageRule || specificServiceDepositSum > 0) {
+      const ruleDeposit = hasPercentageRule ? Math.round(currentTotal * (pct / 100)) : 0;
+      return Math.min(currentTotal, Math.max(ruleDeposit, Math.round(specificServiceDepositSum)));
+    }
     return Math.round(currentTotal * (pct / 100));
-  }, [currentTotal, isAnticipoRequiredDueToHistory, isAnticipoRequiredDueToOpeningHour, penalizacionPorcentaje, openingHourPorcentaje, anticipoPorcentajeDefecto]);
+  }, [currentTotal, isAnticipoRequiredDueToHistory, isAnticipoRequiredDueToOpeningHour, isAnticipoRequiredDueToAmount, specificServiceDepositSum, penalizacionPorcentaje, openingHourPorcentaje, anticipoPorcentajeDefecto]);
 
-  const isAnyAnticipoActive = isAnticipoRequired || manualDepositEnabled;
+  const isAnyAnticipoActive = isAnticipoRequired || manualDepositEnabled || (isEditMode && depositPaid && existingPaidDepositAmount > 0);
 
   const effectiveDepositAmount = useMemo(() => {
     if (manualDepositAmount !== '') {
@@ -1092,12 +1129,10 @@ export function NewReservationForm({
         )
       );
       setDepositPaid(isAlreadyPaidOrDeposit);
+      setExistingPaidDepositAmount(isAlreadyPaidOrDeposit ? existingPaidAmt : 0);
       setDepositMethod(isEditMode ? ((initialData as any).metodo_pago_anticipo || (initialData as any).metodo_pago || 'efectivo') : 'efectivo');
 
-      if (isEditMode && isAlreadyPaidOrDeposit && existingPaidAmt > 0) {
-        setManualDepositAmount(String(existingPaidAmt));
-        setManualDepositEnabled(false);
-      } else if (isEditMode && (initialData as any).manual_deposit === true) {
+      if (isEditMode && (initialData as any).manual_deposit === true && !isAlreadyPaidOrDeposit) {
         const initManualAmt = Number((initialData as any)?.anticipo_esperado || (initialData as any)?.monto_anticipo || 0);
         setManualDepositAmount(initManualAmt > 0 ? String(initManualAmt) : '');
         setManualDepositEnabled(true);
@@ -1120,6 +1155,7 @@ export function NewReservationForm({
             });
             if (!hasValidSale) {
               setDepositPaid(false);
+              setExistingPaidDepositAmount(0);
               setManualDepositAmount('');
               setManualDepositEnabled(false);
               // Limpiar campos residuales en la reserva para que no revivan pagos eliminados
@@ -1164,6 +1200,7 @@ export function NewReservationForm({
         local_id: selectedLocalId || '',
       });
       setDepositPaid(false);
+      setExistingPaidDepositAmount(0);
       setDepositMethod('efectivo');
       setManualDepositAmount('');
       setManualDepositEnabled(false);
@@ -1176,6 +1213,7 @@ export function NewReservationForm({
     } else {
       setIsCalendarOpen(false);
       setDepositPaid(false);
+      setExistingPaidDepositAmount(0);
       setManualDepositAmount('');
       setManualDepositEnabled(false);
       setIsDepositRuleExpanded(false);
@@ -1522,25 +1560,34 @@ export function NewReservationForm({
         itemsToSave.some((it: any) => it.hora_inicio && isOpeningHourTime(it.hora_inicio, openingHourTarget, openingHourTargetEnd))
       );
       const isSaveAmountRequired = isMontoMinimoActive && montoMinimoThreshold > 0 && totalPrecioNum >= montoMinimoThreshold;
-      const isSaveAnticipoRequired = !isExemptFromDeposit && (isAnticipoRequiredDueToHistory || isSaveOpeningHour || isSaveAmountRequired);
+      const saveSpecificDepositSum = computeSpecificServiceDeposit(itemsToSave, servicesMap);
+      const isSaveServiceRequired = saveSpecificDepositSum > 0;
+      const isSaveAnticipoRequired = !isExemptFromDeposit && (isAnticipoRequiredDueToHistory || isSaveOpeningHour || isSaveAmountRequired || isSaveServiceRequired);
       const isSaveAnyAnticipoActive = Boolean(isAnyAnticipoActive || isSaveAnticipoRequired || manualDepositEnabled);
 
+      const hasSavePercentageRule = isAnticipoRequiredDueToHistory || isSaveOpeningHour || isSaveAmountRequired;
       const savePct = isAnticipoRequiredDueToHistory
         ? penalizacionPorcentaje
         : isSaveOpeningHour
         ? openingHourPorcentaje
         : anticipoPorcentajeDefecto;
-      const saveCalculatedDeposit = Math.round(totalPrecioNum * (savePct / 100));
+      const saveRuleDeposit = hasSavePercentageRule ? Math.round(totalPrecioNum * (savePct / 100)) : 0;
+      const saveCalculatedDeposit = (hasSavePercentageRule || isSaveServiceRequired)
+        ? Math.min(totalPrecioNum, Math.max(saveRuleDeposit, Math.round(saveSpecificDepositSum)))
+        : Math.round(totalPrecioNum * (savePct / 100));
       const saveEffectiveDeposit = manualDepositAmount !== ''
         ? Math.max(0, Number(manualDepositAmount) || 0)
-        : (effectiveDepositAmount > 0 ? effectiveDepositAmount : saveCalculatedDeposit);
+        : saveCalculatedDeposit;
 
       const targetDepositAmount = isSaveAnyAnticipoActive
-        ? (existingDepositPaidAmount > 0 && !depositPaid ? existingDepositPaidAmount : saveEffectiveDeposit)
-        : (Number((data as any).monto_anticipo || existingDepositPaidAmount || (isInitialAlreadyPaid ? totalPrecioNum : 0)) || 0);
-      const effectiveDepositPaid = Boolean(rawEffectiveDepositPaid && (targetDepositAmount > 0 || isInitialAlreadyPaid));
+        ? Math.max(existingDepositPaidAmount, saveEffectiveDeposit)
+        : Math.max(existingDepositPaidAmount, Number((data as any).monto_anticipo || (isInitialAlreadyPaid ? totalPrecioNum : 0)) || 0);
+      const actualPaidDeposit = (isEditMode && isInitialAlreadyPaid)
+        ? existingDepositPaidAmount
+        : (rawEffectiveDepositPaid ? targetDepositAmount : 0);
+      const effectiveDepositPaid = Boolean(rawEffectiveDepositPaid && (actualPaidDeposit > 0 || isInitialAlreadyPaid));
 
-      const isFullPaymentCovered = totalPrecioNum > 0 && targetDepositAmount >= totalPrecioNum;
+      const isFullPaymentCovered = totalPrecioNum > 0 && actualPaidDeposit >= totalPrecioNum;
       const isEligibleForInPersonWaitingRoom = canMarkWaitingRoomInPerson(
         { fecha: formattedDate, hora_inicio },
         90
@@ -1632,13 +1679,13 @@ export function NewReservationForm({
               anticipo_en_sucursal: false,
             }),
         ...(effectiveDepositPaid ? {
-          pago_estado: (isInitialAlreadyPaid && !(initialData as any)?.deposit_payment_id) ? 'Pagado' : 'deposit_paid',
-          monto_anticipo: targetDepositAmount,
-          monto_pagado: targetDepositAmount,
-          monto_pagado_real: targetDepositAmount,
-          anticipo_pagado: targetDepositAmount,
-          anticipoPagado: targetDepositAmount,
-          saldo_pendiente: Math.max(0, totalPrecioNum - targetDepositAmount),
+          pago_estado: (isFullPaymentCovered || (isInitialAlreadyPaid && !(initialData as any)?.deposit_payment_id && (initialData as any)?.pago_estado === 'Pagado' && actualPaidDeposit >= totalPrecioNum)) ? 'Pagado' : 'deposit_paid',
+          monto_anticipo: actualPaidDeposit,
+          monto_pagado: actualPaidDeposit,
+          monto_pagado_real: actualPaidDeposit,
+          anticipo_pagado: actualPaidDeposit,
+          anticipoPagado: actualPaidDeposit,
+          saldo_pendiente: Math.max(0, totalPrecioNum - actualPaidDeposit),
           metodo_pago_anticipo: depositMethod,
           deposit_paid_at: paidTimestamp,
           anticipo_en_sucursal: true,
@@ -1742,7 +1789,7 @@ export function NewReservationForm({
 
       // Sincronizar documento en `ventas` cuando se marca anticipo o pago completo en recepción
       const isSandboxBooking = isEditMode ? Boolean((initialData as any)?.isSandbox) : isTargetSandbox;
-      if (!isSandboxBooking && effectiveDepositPaid && targetDepositAmount > 0 && reservationId) {
+      if (!isSandboxBooking && effectiveDepositPaid && actualPaidDeposit > 0 && reservationId) {
         let depositSaleId = (initialData as any)?.deposit_payment_id || `deposit_${reservationId}_${Date.now()}`;
         let saleRef = doc(db, 'ventas', depositSaleId);
         let existingSaleSnap = await getDoc(saleRef).catch(() => null);
@@ -1772,15 +1819,15 @@ export function NewReservationForm({
             total: totalPrecioNum,
             subtotal: totalPrecioNum,
             anticipo_esperado: targetDepositAmount,
-            monto_pagado_real: targetDepositAmount,
-            monto_anticipo: targetDepositAmount,
-            anticipoPagado: targetDepositAmount,
-            anticipo_pagado: targetDepositAmount,
-            monto_pagado: targetDepositAmount,
-            pago_efectivo: depositMethod === 'efectivo' ? targetDepositAmount : 0,
-            pago_tarjeta: depositMethod === 'tarjeta' ? targetDepositAmount : 0,
-            pago_transferencia: depositMethod === 'transferencia' ? targetDepositAmount : 0,
-            saldo_pendiente: Math.max(0, totalPrecioNum - targetDepositAmount),
+            monto_pagado_real: actualPaidDeposit,
+            monto_anticipo: actualPaidDeposit,
+            anticipoPagado: actualPaidDeposit,
+            anticipo_pagado: actualPaidDeposit,
+            monto_pagado: actualPaidDeposit,
+            pago_efectivo: depositMethod === 'efectivo' ? actualPaidDeposit : 0,
+            pago_tarjeta: depositMethod === 'tarjeta' ? actualPaidDeposit : 0,
+            pago_transferencia: depositMethod === 'transferencia' ? actualPaidDeposit : 0,
+            saldo_pendiente: Math.max(0, totalPrecioNum - actualPaidDeposit),
             pago_estado: isFullPaymentCovered ? 'Pagado' : 'deposit_paid',
             status: 'completed',
             metodo_pago: depositMethod,
@@ -2316,6 +2363,7 @@ export function NewReservationForm({
                   currentTotal={currentTotal}
                   depositAmountCalculated={depositAmountCalculated}
                   effectiveDepositAmount={effectiveDepositAmount}
+                  existingPaidDeposit={isEditMode && depositPaid ? existingPaidDepositAmount : 0}
                   clientStats={clientStats}
                   isClientStatsExpanded={isClientStatsExpanded}
                   setIsClientStatsExpanded={setIsClientStatsExpanded}
@@ -2666,8 +2714,12 @@ export function NewReservationForm({
               <span>Total:</span>
               <span className="text-sm font-bold text-foreground">${formatMoney(currentTotal)} MXN</span>
               {isAnyAnticipoActive && (
-                <Badge variant="outline" className={cn("text-[10px] font-bold py-0 ml-1.5", depositPaid ? "bg-blue-500/10 text-blue-400 border-blue-500/30" : "bg-red-500/10 text-red-400 border-red-500/30")}>
-                  {depositPaid ? `Anticipo $${formatMoney(effectiveDepositAmount)} Pagado` : `Anticipo $${formatMoney(effectiveDepositAmount)} Pendiente`}
+                <Badge variant="outline" className={cn("text-[10px] font-bold py-0 ml-1.5", (depositPaid && (existingPaidDepositAmount === 0 || effectiveDepositAmount <= existingPaidDepositAmount)) ? "bg-blue-500/10 text-blue-400 border-blue-500/30" : "bg-red-500/10 text-red-400 border-red-500/30")}>
+                  {depositPaid && existingPaidDepositAmount > 0 && effectiveDepositAmount > existingPaidDepositAmount
+                    ? `Anticipo $${formatMoney(existingPaidDepositAmount)} / $${formatMoney(effectiveDepositAmount)} (Faltan $${formatMoney(effectiveDepositAmount - existingPaidDepositAmount)})`
+                    : depositPaid
+                    ? `Anticipo $${formatMoney(existingPaidDepositAmount > 0 ? existingPaidDepositAmount : effectiveDepositAmount)} Pagado`
+                    : `Anticipo $${formatMoney(effectiveDepositAmount)} Pendiente`}
                 </Badge>
               )}
             </div>

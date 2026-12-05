@@ -431,6 +431,120 @@ export const DEFAULT_BOOKING_RULES: ReglasReservasConfig = {
   reglas_avisos_agenda: DEFAULT_AVISOS_AGENDA_RULES,
 };
 
+function formatMoney2Decimals(val: number): string {
+  return val.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+export function buildDynamicMinThresholdDescription(rules?: Partial<ReglasReservasConfig> | null): string {
+  const minThreshold = Number(rules?.anticipo_monto_minimo) > 0 ? Number(rules?.anticipo_monto_minimo) : 190;
+  const pct = Number(rules?.anticipo_porcentaje_defecto) > 0 ? Number(rules?.anticipo_porcentaje_defecto) : 50;
+  return `Exige anticipo obligatorio en línea del ${pct}% cuando el monto total de los servicios reservados alcance o supere los $${formatMoney2Decimals(minThreshold)} MXN.`;
+}
+
+export function buildDynamicOpeningHourDescription(rules?: Partial<ReglasReservasConfig> | null): string {
+  const start = String(rules?.anticipo_horario_apertura_hora || '10:00').trim();
+  const end = String(rules?.anticipo_horario_apertura_hora_fin || '10:30').trim();
+  const pct =
+    Number(rules?.anticipo_horario_apertura_porcentaje) > 0
+      ? Number(rules?.anticipo_horario_apertura_porcentaje)
+      : Number(rules?.anticipo_porcentaje_defecto) > 0
+      ? Number(rules?.anticipo_porcentaje_defecto)
+      : 50;
+  return `Todas las citas que inicien dentro de la franja de apertura (de ${start} a ${end} AM), ya sea desde la página web, desde la aplicación móvil o desde la misma agenda, requieren obligatoriamente un anticipo de garantía del ${pct}% para asegurar el primer turno del día.`;
+}
+
+export function buildDynamicPenaltyDescription(rules?: Partial<ReglasReservasConfig> | null): string {
+  const maxFaltas = Math.max(1, Number(rules?.max_inasistencias_permitidas) || 2);
+  const pct =
+    Number(rules?.penalizacion_anticipo_porcentaje) > 0
+      ? Number(rules?.penalizacion_anticipo_porcentaje)
+      : Number(rules?.anticipo_porcentaje_defecto) > 0
+      ? Number(rules?.anticipo_porcentaje_defecto)
+      : 50;
+  return `Si un cliente acumula ${maxFaltas} o más inasistencias previas (citas marcadas como No Asistió) o faltas, el sistema le exigirá obligatoriamente un anticipo de garantía del ${pct}% para sus siguientes citas, sin importar el monto del servicio, protegiendo el tiempo y las ganancias de los barberos.`;
+}
+
+export function buildDynamicCancellationDescription(rules?: Partial<ReglasReservasConfig> | null): string {
+  const minHours = Math.max(1, Number(rules?.cancelacion_tiempo_minimo_horas) || 2);
+  const retainPct =
+    rules?.cancelacion_retencion_anticipo_porcentaje !== undefined
+      ? Number(rules.cancelacion_retencion_anticipo_porcentaje)
+      : 100;
+  const creditDays = Math.max(1, Number(rules?.cancelacion_saldo_favor_vigencia_dias) || 30);
+  return `Si el cliente cancela o reagenda con un mínimo de ${minHours} horas de anticipación a su cita, el 100% de su anticipo se conserva como saldo a favor en su cuenta (vigencia de ${creditDays} días naturales). Si cancela con menos de ${minHours} horas de anticipación o no se presenta (No-Show), se retiene el ${retainPct}% del anticipo como compensación por el tiempo reservado del barbero y costos operativos, de acuerdo con los Términos y Condiciones oficiales.`;
+}
+
+/**
+ * Interpola y actualiza dinámicamente cualquier texto de política, términos o descripción
+ * para que refleje siempre los montos, porcentajes y horarios configurados en `reglas_reservas`.
+ */
+export function formatBookingPolicyText(
+  rawText?: string | null,
+  rules?: Partial<ReglasReservasConfig> | null
+): string {
+  if (!rawText || typeof rawText !== 'string') return '';
+
+  const merged = { ...DEFAULT_BOOKING_RULES, ...(rules || {}) };
+  const minAmount = Number(merged.anticipo_monto_minimo) > 0 ? Number(merged.anticipo_monto_minimo) : 190;
+  const minAmountFormatted = formatMoney2Decimals(minAmount);
+  const defaultPct = Number(merged.anticipo_porcentaje_defecto) > 0 ? Number(merged.anticipo_porcentaje_defecto) : 50;
+  const openStart = String(merged.anticipo_horario_apertura_hora || '10:00').trim();
+  const openEnd = String(merged.anticipo_horario_apertura_hora_fin || '10:30').trim();
+  const openPct =
+    Number(merged.anticipo_horario_apertura_porcentaje) > 0
+      ? Number(merged.anticipo_horario_apertura_porcentaje)
+      : defaultPct;
+  const maxNoShows = Math.max(1, Number(merged.max_inasistencias_permitidas) || 2);
+  const penaltyPct =
+    Number(merged.penalizacion_anticipo_porcentaje) > 0
+      ? Number(merged.penalizacion_anticipo_porcentaje)
+      : defaultPct;
+  const depTolerance = Math.max(1, Number(merged.tolerancia_anticipo_minutos) || 30);
+  const punctTolerance = Math.max(1, Number(merged.tolerancia_puntualidad_minutos) || 5);
+  const cancelHours = Math.max(1, Number(merged.cancelacion_tiempo_minimo_horas) || 2);
+  const retainPct =
+    merged.cancelacion_retencion_anticipo_porcentaje !== undefined
+      ? Number(merged.cancelacion_retencion_anticipo_porcentaje)
+      : 100;
+  const creditDays = Math.max(1, Number(merged.cancelacion_saldo_favor_vigencia_dias) || 30);
+
+  let text = rawText
+    .replace(/\{monto_minimo\}/gi, `$${minAmountFormatted}`)
+    .replace(/\{porcentaje_anticipo\}/gi, `${defaultPct}%`)
+    .replace(/\{horario_apertura\}/gi, `${openStart} a ${openEnd} AM`)
+    .replace(/\{horario_apertura_porcentaje\}/gi, `${openPct}%`)
+    .replace(/\{max_inasistencias\}/gi, String(maxNoShows))
+    .replace(/\{porcentaje_penalizacion\}/gi, `${penaltyPct}%`)
+    .replace(/\{tolerancia_anticipo\}/gi, String(depTolerance))
+    .replace(/\{tolerancia_puntualidad\}/gi, String(punctTolerance))
+    .replace(/\{horas_cancelacion\}/gi, String(cancelHours))
+    .replace(/\{porcentaje_retencion\}/gi, `${retainPct}%`)
+    .replace(/\{vigencia_saldo\}/gi, String(creditDays));
+
+  // Sincronización automática de textos guardados con valores históricos ($190, 50%, etc.)
+  text = text
+    .replace(/(alcance\s+o\s+supere\s+(?:los\s+)?)\$\d+(?:[.,]\d{1,2})?\s*MXN/gi, (_m, p1) => `${p1}$${minAmountFormatted} MXN`)
+    .replace(/(iguales?\s+o\s+mayores?\s+a\s+)\$\d+(?:[.,]\d{1,2})?\s*MXN/gi, (_m, p1) => `${p1}$${minAmountFormatted} MXN`)
+    .replace(/(superen?\s+(?:los\s+)?)\$\d+(?:[.,]\d{1,2})?\s*MXN/gi, (_m, p1) => `${p1}$${minAmountFormatted} MXN`)
+    .replace(/(importe\s+mínimo\s+establecido\s+por\s+el\s+establecimiento\s*\()\$\d+(?:[.,]\d{1,2})?\s*MXN/gi, (_m, p1) => `${p1}$${minAmountFormatted} MXN`)
+    .replace(/(Exige\s+anticipo\s+obligatorio\s+en\s+línea\s+del\s+)\d+%/gi, (_m, p1) => `${p1}${defaultPct}%`)
+    .replace(/(exigirá\s+el\s+pago\s+de\s+un\s+anticipo\s+base\s+del\s+)\d+%(\s+del\s+total)/gi, (_m, p1, p2) => `${p1}${defaultPct}%${p2}`)
+    .replace(
+      /((?:franja|bloque)\s+de\s+apertura\s*\((?:de\s+)?)\d{1,2}:\d{2}(?:\s*AM)?\s*(?:a|-)\s*\d{1,2}:\d{2}\s*AM(\)[^.\n]*?)\d+%/gi,
+      (_m, p1, p2) => `${p1}${openStart} AM a ${openEnd} AM${p2}${openPct}%`
+    )
+    .replace(
+      /(Horario\s+de\s+Apertura\s*\()\d{1,2}:\d{2}(?:\s*AM)?\s*(?:a|-)\s*\d{1,2}:\d{2}\s*AM(\)[^.\n]*?)\d+%/gi,
+      (_m, p1, p2) => `${p1}${openStart} AM a ${openEnd} AM${p2}${openPct}%`
+    )
+    .replace(/(acumul(?:e|a)\s+(?:en\s+el\s+sistema\s+)?)\d+(\s+(?:\(\d+\)\s+)?o\s+más\s+inasistencias[^.\n]*?)\d+%/gi, (_m, p1, p2) => `${p1}${maxNoShows}${p2}${penaltyPct}%`)
+    .replace(/(tolerancia\s+(?:de\s+)?(?:pago\s+)?(?:máxima(?:\s+e\s+improrrogable)?\s+)?(?:de\s+)?)\d+(\s+(?:\(\d+\)\s+)?minutos\s+(?:naturales\s+)?para\s+(?:realizar|acreditar|confirmar))/gi, (_m, p1, p2) => `${p1}${depTolerance}${p2}`)
+    .replace(/(se\s+retiene\s+el\s+)\d+%(\s+del\s+anticipo)/gi, (_m, p1, p2) => `${p1}${retainPct}%${p2}`)
+    .replace(/(causarán\s+la\s+retención\s+(?:definitiva\s+)?del\s+)\d+%(\s+del\s+anticipo)/gi, (_m, p1, p2) => `${p1}${retainPct}%${p2}`);
+
+  return text;
+}
+
 /**
  * Verifica si una hora dada (ej. '10:00', '10:10', '10:30') corresponde a la franja del horario de apertura (por defecto de 10:00 a 10:30 AM).
  */
@@ -601,32 +715,22 @@ export function evaluateDepositRequirement({
     }
   }
 
-  // --- 2. REGLA POR SERVICIO ESPECÍFICO (PRIORIDAD MEDIA) ---
-  if (hasSpecificServiceDeposit && specificDepositSum > 0) {
-    const deposit = Math.round(specificDepositSum * 100) / 100;
-    const pct = safeTotal > 0 ? Math.round((deposit / safeTotal) * 100) : 50;
-    return {
-      requiresDeposit: true,
-      depositAmount: deposit,
-      depositPercentage: pct,
-      reason: 'service_specific',
-    };
-  }
-
-  // --- 2.5. REGLA DE HORARIO DE APERTURA (10:00 A 10:30 AM - ALTA PRIORIDAD) ---
+  // --- 2. REGLA DE HORARIO DE APERTURA (10:00 A 10:30 AM - ALTA PRIORIDAD) ---
   if (mergedRules.anticipo_horario_apertura_activo !== false && safeTotal > 0) {
     const targetOpeningHour = mergedRules.anticipo_horario_apertura_hora || '10:00';
     const targetClosingHour = mergedRules.anticipo_horario_apertura_hora_fin || '10:30';
     if (isOpeningHourTime(time, targetOpeningHour, targetClosingHour)) {
       const pct = Number(mergedRules.anticipo_horario_apertura_porcentaje || mergedRules.anticipo_porcentaje_defecto) || 50;
-      const deposit = Math.round(safeTotal * (pct / 100) * 100) / 100;
+      const baseDeposit = Math.round(safeTotal * (pct / 100) * 100) / 100;
+      const deposit = Math.min(safeTotal, Math.round(Math.max(baseDeposit, specificDepositSum) * 100) / 100);
+      const effectivePct = safeTotal > 0 ? Math.round((deposit / safeTotal) * 100) : pct;
       return {
         requiresDeposit: true,
         depositAmount: deposit,
-        depositPercentage: pct,
+        depositPercentage: effectivePct,
         reason: 'opening_hour',
         customRuleName: `Anticipo en Franja de Apertura (${targetOpeningHour} - ${targetClosingHour} AM)`,
-        customRuleMessage: `Todas las citas agendadas en la franja de apertura (${targetOpeningHour} a ${targetClosingHour} AM) requieren un anticipo del ${pct}% ($${deposit.toFixed(2)} MXN) para asegurar el primer turno del día.`,
+        customRuleMessage: `Todas las citas agendadas en la franja de apertura (${targetOpeningHour} a ${targetClosingHour} AM) requieren un anticipo del ${effectivePct}% ($${deposit.toFixed(2)} MXN) para asegurar el primer turno del día.`,
       };
     }
   }
@@ -716,11 +820,12 @@ export function evaluateDepositRequirement({
 
           if (cons.tipo_anticipo === 'monto_fijo' && Number(cons.valor_anticipo) > 0) {
             deposit = Math.min(Number(cons.valor_anticipo), safeTotal);
-            pct = safeTotal > 0 ? Math.round((deposit / safeTotal) * 100) : 50;
           } else {
             pct = Number(cons.valor_anticipo) || 50;
             deposit = Math.round(safeTotal * (pct / 100) * 100) / 100;
           }
+          deposit = Math.min(safeTotal, Math.round(Math.max(deposit, specificDepositSum) * 100) / 100);
+          pct = safeTotal > 0 ? Math.round((deposit / safeTotal) * 100) : pct;
 
           return {
             requiresDeposit: true,
@@ -744,18 +849,20 @@ export function evaluateDepositRequirement({
     const minThreshold = Number(mergedRules.anticipo_monto_minimo) || 190;
     const defaultPercent = Number(mergedRules.anticipo_porcentaje_defecto) || 50;
 
-    // Si al sumar la nueva cita alcanza/supera el umbral ($190) O si ya tiene 1 o más citas activas en el día
+    // Si al sumar la nueva cita alcanza/supera el umbral configurado O si ya tiene 1 o más citas activas en el día
     if (accumulatedDayTotal >= minThreshold || (sameDayActiveCount || 0) >= 1) {
-      const deposit = Math.round(safeTotal * (defaultPercent / 100) * 100) / 100;
+      const baseDeposit = Math.round(safeTotal * (defaultPercent / 100) * 100) / 100;
+      const deposit = Math.min(safeTotal, Math.round(Math.max(baseDeposit, specificDepositSum) * 100) / 100);
+      const effectivePct = safeTotal > 0 ? Math.round((deposit / safeTotal) * 100) : defaultPercent;
       return {
         requiresDeposit: true,
         depositAmount: deposit,
-        depositPercentage: defaultPercent,
+        depositPercentage: effectivePct,
         reason: 'same_day_accumulation',
         sameDayActiveCount,
         sameDayActiveTotal: existingDayTotal,
         sameDayAccumulatedTotal: accumulatedDayTotal,
-        customRuleMessage: `Detectamos que ya cuentas con ${sameDayActiveCount} cita(s) previa(s) para este día ($${existingDayTotal.toFixed(2)} MXN). Al acumular $${accumulatedDayTotal.toFixed(2)} MXN en la fecha, se requiere un anticipo del ${defaultPercent}% ($${deposit.toFixed(2)} MXN) de garantía.`,
+        customRuleMessage: `Detectamos que ya cuentas con ${sameDayActiveCount} cita(s) previa(s) para este día ($${existingDayTotal.toFixed(2)} MXN). Al acumular $${accumulatedDayTotal.toFixed(2)} MXN en la fecha, se requiere un anticipo del ${effectivePct}% ($${deposit.toFixed(2)} MXN) de garantía.`,
       };
     }
   }
@@ -766,14 +873,28 @@ export function evaluateDepositRequirement({
     const defaultPercent = Number(mergedRules.anticipo_porcentaje_defecto) || 50;
 
     if (minThreshold > 0 && safeTotal >= minThreshold) {
-      const deposit = Math.round(safeTotal * (defaultPercent / 100) * 100) / 100;
+      const baseDeposit = Math.round(safeTotal * (defaultPercent / 100) * 100) / 100;
+      const deposit = Math.min(safeTotal, Math.round(Math.max(baseDeposit, specificDepositSum) * 100) / 100);
+      const effectivePct = safeTotal > 0 ? Math.round((deposit / safeTotal) * 100) : defaultPercent;
       return {
         requiresDeposit: true,
         depositAmount: deposit,
-        depositPercentage: defaultPercent,
+        depositPercentage: effectivePct,
         reason: 'global_threshold',
       };
     }
+  }
+
+  // --- 4.5. REGLA POR SERVICIO ESPECÍFICO (SI NO APLICÓ UMBRAL GLOBAL NI REGLA SUPERIOR) ---
+  if (hasSpecificServiceDeposit && specificDepositSum > 0) {
+    const deposit = Math.min(safeTotal, Math.round(specificDepositSum * 100) / 100);
+    const pct = safeTotal > 0 ? Math.round((deposit / safeTotal) * 100) : 50;
+    return {
+      requiresDeposit: true,
+      depositAmount: deposit,
+      depositPercentage: pct,
+      reason: 'service_specific',
+    };
   }
 
   // --- 5. SIN ANTICIPO ---

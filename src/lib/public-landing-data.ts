@@ -1,5 +1,6 @@
 import { cache } from 'react';
 import { getDb } from '@/lib/firebase-server';
+import { formatBookingPolicyText } from '@/lib/booking-rules';
 import { getGoogleRatingServerSummary, type GoogleRatingSummary } from '@/lib/google-rating';
 import type { TemaTemporadaId, TemporadaAppConfig } from '@/components/shared/seasonal-effects-web-overlay';
 
@@ -260,6 +261,7 @@ export const getPublicLandingData = cache(async (): Promise<PublicLandingData> =
       appMovilRes,
       paseAlfaRes,
       inspiracionRes,
+      reglasReservasRes,
     ] = await Promise.allSettled([
       db.collection('servicios').get(),
       db.collection('profesionales').get(),
@@ -272,6 +274,7 @@ export const getPublicLandingData = cache(async (): Promise<PublicLandingData> =
       db.collection('configuracion').doc('app_movil').get(),
       db.collection('configuracion').doc('pase_alfa').get(),
       db.collection('configuracion').doc('inspiracion_alfa').get(),
+      db.collection('configuracion').doc('reglas_reservas').get(),
     ]);
 
     const services =
@@ -397,9 +400,17 @@ export const getPublicLandingData = cache(async (): Promise<PublicLandingData> =
             )
         : [];
 
+    const bookingRulesRaw =
+      reglasReservasRes.status === 'fulfilled' && reglasReservasRes.value.exists
+        ? toPlainSerializable(reglasReservasRes.value.data()) || null
+        : null;
+
     let settingsData: any[] = [];
     if (websiteSettingsRes.status === 'fulfilled' && websiteSettingsRes.value.exists) {
       const w = toPlainSerializable(websiteSettingsRes.value.data()) || {};
+      const formattedTermsText = w.termsText
+        ? formatBookingPolicyText(String(w.termsText), bookingRulesRaw)
+        : w.termsText;
       settingsData = [
         stripUndefined({
           id: 'website',
@@ -423,7 +434,7 @@ export const getPublicLandingData = cache(async (): Promise<PublicLandingData> =
           predefinedNotes: w.predefinedNotes,
           privacyText: w.privacyText,
           privacyUrl: w.privacyUrl,
-          termsText: w.termsText,
+          termsText: formattedTermsText,
           termsUrl: w.termsUrl,
           termsAndConditionsEnabled: w.termsAndConditionsEnabled,
         }),

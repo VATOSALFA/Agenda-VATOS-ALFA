@@ -211,8 +211,8 @@ export async function calcularAnticipoParaServicios(
   // el mínimo obligatorio que también valida el motor compartido de reservas.
   const sofia = (await db.collection('settings').doc('sofia').get()).data();
   if (sofia?.requireDeposit === true) {
-    const threshold = Number(sofia.depositMinAmount ?? 190);
-    const percent = Number(sofia.depositPercentage ?? 50);
+    const threshold = Number(sofia.depositMinAmount ?? globalMinThreshold);
+    const percent = Number(sofia.depositPercentage ?? globalDefaultPercent);
     if (Number.isFinite(threshold) && threshold >= 0 && Number.isFinite(percent) && percent > 0 && percent <= 100 && total >= threshold) {
       finalUpfront = Math.max(finalUpfront, total * percent / 100);
     }

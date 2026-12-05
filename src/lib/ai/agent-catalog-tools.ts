@@ -2,6 +2,7 @@ import { getDb } from '@/lib/firebase-server';
 import { ai } from '@/ai/genkit';
 import { z } from 'zod';
 import { formatTime12h, cleanSearchStr } from '@/lib/ai/agent-utils';
+import { formatBookingPolicyText, DEFAULT_BOOKING_RULES, type ReglasReservasConfig } from '@/lib/booking-rules';
 
 export const consultarServiciosTool = ai.defineTool(
   {
@@ -51,9 +52,12 @@ export const consultarServiciosTool = ai.defineTool(
       let globalPct = 50;
       let globalActive = true;
       try {
-        const cfgDoc = await db.collection('configuracion').doc('servicios').get();
-        if (cfgDoc.exists) {
-          const cfg = cfgDoc.data()!;
+        const [reglasDoc, cfgDoc] = await Promise.all([
+          db.collection('configuracion').doc('reglas_reservas').get(),
+          db.collection('configuracion').doc('servicios').get(),
+        ]);
+        const cfg = reglasDoc.exists ? reglasDoc.data()! : (cfgDoc.exists ? cfgDoc.data()! : null);
+        if (cfg) {
           if (typeof cfg.anticipo_monto_minimo_activo === 'boolean') globalActive = cfg.anticipo_monto_minimo_activo;
           if (Number(cfg.anticipo_monto_minimo) > 0) globalMin = Number(cfg.anticipo_monto_minimo);
           if (Number(cfg.anticipo_porcentaje_defecto) > 0) globalPct = Number(cfg.anticipo_porcentaje_defecto);
@@ -461,12 +465,19 @@ export const consultarPoliticasYTerminosTool = ai.defineTool(
       const db = getDb();
       let customTerms = '';
       let customPrivacy = '';
+      let rulesCfg: Partial<ReglasReservasConfig> = { ...DEFAULT_BOOKING_RULES };
 
       try {
-        const settingsDoc = await db.collection('settings').doc('website').get();
+        const [settingsDoc, reglasDoc, serviciosCfgDoc] = await Promise.all([
+          db.collection('settings').doc('website').get(),
+          db.collection('configuracion').doc('reglas_reservas').get(),
+          db.collection('configuracion').doc('servicios').get(),
+        ]);
+        const rawRules = reglasDoc.exists ? reglasDoc.data() : (serviciosCfgDoc.exists ? serviciosCfgDoc.data() : null);
+        if (rawRules) rulesCfg = { ...DEFAULT_BOOKING_RULES, ...rawRules };
         if (settingsDoc.exists) {
           const data = settingsDoc.data()!;
-          if (data.termsText) customTerms = data.termsText.trim();
+          if (data.termsText) customTerms = formatBookingPolicyText(data.termsText.trim(), rulesCfg);
           if (data.privacyText) customPrivacy = data.privacyText.trim();
         }
       } catch (err) {
@@ -475,11 +486,17 @@ export const consultarPoliticasYTerminosTool = ai.defineTool(
 
       const urlTerminos = 'https://vatosalfa.com/terminos';
       const urlPrivacidad = 'https://vatosalfa.com/privacidad';
+      const minThreshold = Number(rulesCfg.anticipo_monto_minimo) > 0 ? Number(rulesCfg.anticipo_monto_minimo) : 190;
+      const defaultPct = Number(rulesCfg.anticipo_porcentaje_defecto) > 0 ? Number(rulesCfg.anticipo_porcentaje_defecto) : 50;
+      const openStart = rulesCfg.anticipo_horario_apertura_hora || '10:00';
+      const openEnd = rulesCfg.anticipo_horario_apertura_hora_fin || '10:30';
+      const punctMins = Math.max(1, Number(rulesCfg.tolerancia_puntualidad_minutos) || 5);
+      const cancelHours = Math.max(1, Number(rulesCfg.cancelacion_tiempo_minimo_horas) || 2);
 
       const resumenTerminos =
-        '1. Tolerancia máxima de 5 minutos para iniciar la cita. Tras 5 min sin presencia ni aviso previo, se marca como "No Show" y se libera el espacio.\n' +
-        '2. Anticipos de garantía: Aplican para citas iguales o mayores a $190 MXN, horario de apertura (10:00 a 10:30 AM) o servicios específicos. Pueden cubrirse con Saldo Pase Alfa o en línea por Mercado Pago y se descuentan del total al liquidar.\n' +
-        '3. Cancelaciones y Reagendaciones: Si se notifica con al menos 2 horas de anticipación, el 100% del anticipo regresa íntegro a tu Saldo Pase Alfa (sin fecha de vencimiento) para futuras citas o productos. Cancelaciones con menos de 2 horas o No-Show causan la retención del anticipo.\n' +
+        `1. Tolerancia máxima de ${punctMins} minutos para iniciar la cita. Tras ${punctMins} min sin presencia ni aviso previo, se marca como "No Show" y se libera el espacio.\n` +
+        `2. Anticipos de garantía (${defaultPct}%): Aplican para citas iguales o mayores a $${minThreshold} MXN, horario de apertura (${openStart} a ${openEnd} AM) o servicios específicos. Pueden cubrirse con Saldo Pase Alfa o en línea por Mercado Pago y se descuentan del total al liquidar.\n` +
+        `3. Cancelaciones y Reagendaciones: Si se notifica con al menos ${cancelHours} horas de anticipación, el 100% del anticipo regresa íntegro a tu Saldo Pase Alfa (sin fecha de vencimiento) para futuras citas o productos. Cancelaciones con menos de ${cancelHours} horas o No-Show causan la retención del anticipo.\n` +
         '4. Si la barbería debe cancelar por causas de fuerza mayor, el cliente recibe reagendación prioritaria o el reembolso del 100% de su anticipo.\n' +
         '5. Derecho de admisión y respeto mutuo en el establecimiento.';
 

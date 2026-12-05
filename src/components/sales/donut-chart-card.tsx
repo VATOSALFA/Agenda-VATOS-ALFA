@@ -30,7 +30,22 @@ export const DonutChartCard = ({ title, data, total, dataLabels }: DonutChartCar
         };
     });
 
-    const chartData = data.length > 0 ? data : [{ name: 'Sin datos', value: 1 }];
+    const getLabelColor = (name: string, fallbackIndex: number) => {
+        const dName = name.toLowerCase().trim();
+        const labelIdx = allLabels.findIndex(label => {
+            const lName = label.toLowerCase().trim();
+            if (dName === lName) return true;
+            if (lName === 'terminal point' && (dName === 'tarjeta' || dName === 'terminal')) return true;
+            if (lName.includes('linea') && (dName.includes('linea') || dName === 'mercadopago')) return true;
+            return false;
+        });
+        const idx = labelIdx >= 0 ? labelIdx : fallbackIndex;
+        return COLORS[idx % COLORS.length];
+    };
+
+    const positiveData = data.filter(d => d.value > 0);
+    const hasPositiveData = positiveData.length > 0;
+    const chartData = hasPositiveData ? positiveData : [{ name: 'Sin datos', value: 1 }];
 
     return (
         <Card className="rounded-2xl border border-border/60 shadow-sm overflow-hidden">
@@ -48,15 +63,15 @@ export const DonutChartCard = ({ title, data, total, dataLabels }: DonutChartCar
                                 innerRadius="55%"
                                 outerRadius="82%"
                                 fill="#8884d8"
-                                paddingAngle={data.length > 0 ? 2 : 0}
+                                paddingAngle={hasPositiveData && chartData.length > 1 ? 2 : 0}
                                 dataKey="value"
                                 labelLine={false}
                             >
                                 {chartData.map((entry, index) => (
-                                    <Cell key={`cell-${index}`} fill={data.length > 0 ? COLORS[index % COLORS.length] : '#e5e7eb'} />
+                                    <Cell key={`cell-${index}`} fill={hasPositiveData ? getLabelColor(entry.name, index) : '#e5e7eb'} />
                                 ))}
                             </Pie>
-                            {data.length > 0 && <Tooltip
+                            {hasPositiveData && <Tooltip
                                 contentStyle={{
                                     backgroundColor: 'hsl(var(--background))',
                                     border: '1px solid hsl(var(--border))',
@@ -71,7 +86,7 @@ export const DonutChartCard = ({ title, data, total, dataLabels }: DonutChartCar
                         <span className="text-lg sm:text-2xl font-bold">${total.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                     </div>}
                 </div>
-                <div className="text-xs sm:text-sm">
+                <div className="text-xs sm:text-sm min-w-0">
                     <Table>
                         <TableHeader>
                             <TableRow className="border-b border-border/40">
@@ -82,11 +97,13 @@ export const DonutChartCard = ({ title, data, total, dataLabels }: DonutChartCar
                         <TableBody>
                             {tableData.map((item, index) => (
                                 <TableRow key={index} className="border-b border-border/40">
-                                    <TableCell className="capitalize font-medium flex items-center gap-2 py-1.5 px-2">
-                                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[index % COLORS.length] }}></span>
-                                        <span className="truncate">{item.name}</span>
+                                    <TableCell className="capitalize font-medium py-1.5 px-2 text-xs">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: COLORS[index % COLORS.length] }}></span>
+                                            <span className="leading-tight">{item.name}</span>
+                                        </div>
                                     </TableCell>
-                                    <TableCell className="text-right py-1.5 px-2 font-semibold">${item.value.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
+                                    <TableCell className="text-right py-1.5 px-2 text-xs font-semibold whitespace-nowrap">${item.value.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
                                 </TableRow>
                             ))}
                         </TableBody>

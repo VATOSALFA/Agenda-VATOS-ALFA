@@ -3263,12 +3263,13 @@ export default function ReservarClient({
                     </Dialog>
 
                     {/* Generic Terms/Privacy Modals */}
-                    <LegalModals 
-                        privacyModalOpen={privacyModalOpen} 
+                    <LegalModals
+                        privacyModalOpen={privacyModalOpen}
                         setPrivacyModalOpen={setPrivacyModalOpen}
                         termsModalOpen={termsModalOpen}
                         setTermsModalOpen={setTermsModalOpen}
                         websiteSettings={websiteSettings}
+                        bookingRules={serviciosConfig}
                     />
 
                     {websiteSettings.privacyPolicyEnabled && (

@@ -77,6 +77,11 @@ import {
   TipoAvisoAgenda,
   ReglaAvisoAgenda,
   DEFAULT_AVISOS_AGENDA_RULES,
+  formatBookingPolicyText,
+  buildDynamicMinThresholdDescription,
+  buildDynamicOpeningHourDescription,
+  buildDynamicPenaltyDescription,
+  buildDynamicCancellationDescription,
 } from '@/lib/booking-rules';
 
 export default function BookingRulesPage() {
@@ -176,7 +181,7 @@ export default function BookingRulesPage() {
       open: true,
       title,
       fieldKey,
-      value: rules[fieldKey] || '',
+      value: formatBookingPolicyText(rules[fieldKey] || '', rules),
     });
   };
 
@@ -300,22 +305,18 @@ export default function BookingRulesPage() {
         });
         currentRules.reglas_avisos_agenda = mergedAvisos;
 
-        if (!currentRules.penalizacion_inasistencias_descripcion) {
-          currentRules.penalizacion_inasistencias_descripcion =
-            DEFAULT_BOOKING_RULES.penalizacion_inasistencias_descripcion;
-        }
-        if (!currentRules.anticipo_monto_minimo_descripcion) {
-          currentRules.anticipo_monto_minimo_descripcion =
-            DEFAULT_BOOKING_RULES.anticipo_monto_minimo_descripcion;
-        }
-        if (!currentRules.anticipo_horario_apertura_descripcion) {
-          currentRules.anticipo_horario_apertura_descripcion =
-            DEFAULT_BOOKING_RULES.anticipo_horario_apertura_descripcion;
-        }
-        if (!currentRules.cancelacion_politica_descripcion) {
-          currentRules.cancelacion_politica_descripcion =
-            DEFAULT_BOOKING_RULES.cancelacion_politica_descripcion;
-        }
+        currentRules.penalizacion_inasistencias_descripcion = currentRules.penalizacion_inasistencias_descripcion
+          ? formatBookingPolicyText(currentRules.penalizacion_inasistencias_descripcion, currentRules)
+          : buildDynamicPenaltyDescription(currentRules);
+        currentRules.anticipo_monto_minimo_descripcion = currentRules.anticipo_monto_minimo_descripcion
+          ? formatBookingPolicyText(currentRules.anticipo_monto_minimo_descripcion, currentRules)
+          : buildDynamicMinThresholdDescription(currentRules);
+        currentRules.anticipo_horario_apertura_descripcion = currentRules.anticipo_horario_apertura_descripcion
+          ? formatBookingPolicyText(currentRules.anticipo_horario_apertura_descripcion, currentRules)
+          : buildDynamicOpeningHourDescription(currentRules);
+        currentRules.cancelacion_politica_descripcion = currentRules.cancelacion_politica_descripcion
+          ? formatBookingPolicyText(currentRules.cancelacion_politica_descripcion, currentRules)
+          : buildDynamicCancellationDescription(currentRules);
 
         setRules(currentRules);
       } catch (error) {
@@ -342,19 +343,31 @@ export default function BookingRulesPage() {
         ...rules,
         anticipo_monto_minimo: Number(rules.anticipo_monto_minimo) || 0,
         anticipo_porcentaje_defecto: Number(rules.anticipo_porcentaje_defecto) || 50,
-        anticipo_monto_minimo_descripcion: rules.anticipo_monto_minimo_descripcion || '',
+        anticipo_monto_minimo_descripcion: formatBookingPolicyText(
+          rules.anticipo_monto_minimo_descripcion || buildDynamicMinThresholdDescription(rules),
+          rules
+        ),
         anticipo_horario_apertura_activo: rules.anticipo_horario_apertura_activo !== false,
         anticipo_horario_apertura_hora: (rules.anticipo_horario_apertura_hora || '10:00').trim(),
         anticipo_horario_apertura_porcentaje: Number(rules.anticipo_horario_apertura_porcentaje) || 50,
-        anticipo_horario_apertura_descripcion: rules.anticipo_horario_apertura_descripcion || '',
+        anticipo_horario_apertura_descripcion: formatBookingPolicyText(
+          rules.anticipo_horario_apertura_descripcion || buildDynamicOpeningHourDescription(rules),
+          rules
+        ),
         max_inasistencias_permitidas: Math.max(1, Number(rules.max_inasistencias_permitidas) || 2),
         penalizacion_anticipo_porcentaje: Number(rules.penalizacion_anticipo_porcentaje) || 50,
-        penalizacion_inasistencias_descripcion: rules.penalizacion_inasistencias_descripcion || '',
+        penalizacion_inasistencias_descripcion: formatBookingPolicyText(
+          rules.penalizacion_inasistencias_descripcion || buildDynamicPenaltyDescription(rules),
+          rules
+        ),
         cancelacion_politica_activa: rules.cancelacion_politica_activa !== false,
         cancelacion_tiempo_minimo_horas: Math.max(1, Number(rules.cancelacion_tiempo_minimo_horas) || 2),
         cancelacion_retencion_anticipo_porcentaje: Math.min(100, Math.max(0, Number(rules.cancelacion_retencion_anticipo_porcentaje) || 100)),
         cancelacion_saldo_favor_vigencia_dias: Math.max(1, Number(rules.cancelacion_saldo_favor_vigencia_dias) || 30),
-        cancelacion_politica_descripcion: rules.cancelacion_politica_descripcion || '',
+        cancelacion_politica_descripcion: formatBookingPolicyText(
+          rules.cancelacion_politica_descripcion || buildDynamicCancellationDescription(rules),
+          rules
+        ),
         tiempo_minimo_anticipacion_minutos: Number(rules.tiempo_minimo_anticipacion_minutos) || 30,
         dias_maximos_futuro: Number(rules.dias_maximos_futuro) || 14,
         tolerancia_puntualidad_minutos: Number(rules.tolerancia_puntualidad_minutos) || 5,
@@ -953,9 +966,14 @@ export default function BookingRulesPage() {
                 <div className="flex items-center justify-between gap-3 p-2.5 sm:px-3.5 sm:py-2.5 rounded-xl border border-border/60 bg-muted/15">
                   <div className="flex items-center gap-2 min-w-0">
                     <FileText className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                    <span className="text-xs font-semibold text-foreground truncate">
-                      Descripción y motivo de la regla (recordatorio del negocio)
-                    </span>
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-foreground block truncate">
+                        Descripción y motivo de la regla (recordatorio del negocio)
+                      </span>
+                      <span className="text-[11px] text-muted-foreground block truncate">
+                        {formatBookingPolicyText(rules.anticipo_monto_minimo_descripcion || buildDynamicMinThresholdDescription(rules), rules)}
+                      </span>
+                    </div>
                   </div>
                   <Button
                     type="button"
@@ -1080,9 +1098,14 @@ export default function BookingRulesPage() {
                 <div className="flex items-center justify-between gap-3 p-2.5 sm:px-3.5 sm:py-2.5 rounded-xl border border-border/60 bg-muted/15">
                   <div className="flex items-center gap-2 min-w-0">
                     <FileText className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                    <span className="text-xs font-semibold text-foreground truncate">
-                      Descripción y motivo de la regla (recordatorio del negocio)
-                    </span>
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-foreground block truncate">
+                        Descripción y motivo de la regla (recordatorio del negocio)
+                      </span>
+                      <span className="text-[11px] text-muted-foreground block truncate">
+                        {formatBookingPolicyText(rules.anticipo_monto_minimo_descripcion || buildDynamicMinThresholdDescription(rules), rules)}
+                      </span>
+                    </div>
                   </div>
                   <Button
                     type="button"
@@ -1204,9 +1227,14 @@ export default function BookingRulesPage() {
                 <div className="flex items-center justify-between gap-3 p-2.5 sm:px-3.5 sm:py-2.5 rounded-xl border border-border/60 bg-muted/15">
                   <div className="flex items-center gap-2 min-w-0">
                     <FileText className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                    <span className="text-xs font-semibold text-foreground truncate">
-                      Descripción y motivo de la regla (recordatorio del negocio)
-                    </span>
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-foreground block truncate">
+                        Descripción y motivo de la regla (recordatorio del negocio)
+                      </span>
+                      <span className="text-[11px] text-muted-foreground block truncate">
+                        {formatBookingPolicyText(rules.anticipo_monto_minimo_descripcion || buildDynamicMinThresholdDescription(rules), rules)}
+                      </span>
+                    </div>
                   </div>
                   <Button
                     type="button"

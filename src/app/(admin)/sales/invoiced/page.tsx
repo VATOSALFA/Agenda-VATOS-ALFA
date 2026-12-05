@@ -652,7 +652,10 @@ export default function InvoicedSalesPage() {
         setAuthAction(null);
     };
 
-    const getSaleConcept = (sale: Sale) => {
+    const getSaleConcept = (sale: Sale & { isFutureDayDeposit?: boolean }) => {
+        if (sale.isFutureDayDeposit) {
+            return 'Anticipo día posterior';
+        }
         if (sale.tipo_venta === 'recarga_monedero' || String(sale.id || '').startsWith('topup_')) {
             return 'Recarga Saldo';
         }
@@ -1091,17 +1094,18 @@ export default function InvoicedSalesPage() {
                                     </Badge>
                                 </div>
 
-                                {/* Desglose rápido: Servicios vs Productos */}
+                                {/* Desglose rápido: Servicios vs Productos vs Anticipos días posteriores */}
                                 <div className="grid grid-cols-2 gap-2 pt-0.5">
-                                    {salesData.totalSales.dataLabels?.map((label) => {
+                                    {salesData.totalSales.dataLabels?.map((label, idx, arr) => {
                                         const item = salesData.totalSales.data.find(d => d.name.toLowerCase() === label.toLowerCase());
                                         const val = item ? item.value : 0;
                                         const pct = salesData.totalSales.total > 0 ? Math.round((val / salesData.totalSales.total) * 100) : 0;
+                                        const spanFull = arr.length % 2 === 1 && idx === arr.length - 1;
                                         return (
-                                            <div key={label} className="p-2 rounded-xl bg-muted/20 border border-border/40">
-                                                <div className="text-[10px] text-muted-foreground flex items-center justify-between">
-                                                    <span>{label}</span>
-                                                    <span className="font-semibold text-slate-300">{pct}%</span>
+                                            <div key={label} className={cn("p-2 rounded-xl bg-muted/20 border border-border/40", spanFull && "col-span-2")}>
+                                                <div className="text-[10px] text-muted-foreground flex items-center justify-between gap-1">
+                                                    <span className="truncate">{label}</span>
+                                                    <span className="font-semibold text-slate-300 shrink-0">{pct}%</span>
                                                 </div>
                                                 <div className="text-xs font-bold text-foreground mt-0.5">
                                                     ${val.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -1324,6 +1328,11 @@ export default function InvoicedSalesPage() {
                                                 <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-muted/40 border border-border/50 text-slate-300 capitalize">
                                                     {getSaleConcept(sale)}
                                                 </span>
+                                                {sale.isFutureDayDeposit && sale.reservationFecha && (
+                                                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-blue-500/10 border border-blue-500/30 text-blue-400">
+                                                        Cita {format(parseISO(`${sale.reservationFecha}T12:00:00`), "d MMM", { locale: es })}
+                                                    </span>
+                                                )}
                                                 <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-blue-500/10 border border-blue-500/30 text-blue-400 capitalize">
                                                     {formatPaymentMethodName(sale)}
                                                 </span>
@@ -1461,7 +1470,16 @@ export default function InvoicedSalesPage() {
                                             <TableRow key={sale.id} className="border-b border-border/40 hover:bg-muted/20 transition-colors">
                                                 <TableCell className="py-2.5 px-3 text-xs">{formatDate(sale.fecha_hora_venta)}</TableCell>
                                                 <TableCell className="py-2.5 px-3 text-xs font-medium">{sale.client?.nombre ? `${sale.client.nombre} ${sale.client.apellido || ''}`.trim() : 'Desconocido'}</TableCell>
-                                                <TableCell className="py-2.5 px-3 text-xs capitalize">{getSaleConcept(sale)}</TableCell>
+                                                <TableCell className="py-2.5 px-3 text-xs">
+                                                    <div className="flex flex-col">
+                                                        <span className="capitalize">{getSaleConcept(sale)}</span>
+                                                        {sale.isFutureDayDeposit && sale.reservationFecha && (
+                                                            <span className="text-[11px] text-blue-400 font-medium">
+                                                                Cita: {format(parseISO(`${sale.reservationFecha}T12:00:00`), "d MMM yyyy", { locale: es })}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </TableCell>
                                                 <TableCell className="py-2.5 px-3 text-xs text-muted-foreground">{sale.items && Array.isArray(sale.items) ? sale.items.map(i => i.nombre).join(', ') : 'N/A'}</TableCell>
                                                 <TableCell className="py-2.5 px-3 text-xs">{sale.professionalNames}</TableCell>
                                                 <TableCell className="py-2.5 px-3 text-xs capitalize">

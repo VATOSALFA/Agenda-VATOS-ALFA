@@ -1,7 +1,7 @@
 
 import { useMemo, useState, useEffect, useRef } from 'react';
 import type { DateRange } from "react-day-picker";
-import { startOfDay, endOfDay } from "date-fns";
+import { format, startOfDay, endOfDay } from "date-fns";
 import { where, doc, getDoc, collection, query, getDocs, documentId } from "firebase/firestore";
 import { db } from "@/lib/firebase-client";
 import { useFirestoreQuery } from "@/hooks/use-firestore";
@@ -48,6 +48,48 @@ export function getSaleActualRevenue(sale: Sale): number {
     }
 
     return saleTotal;
+}
+
+function toDateSafe(val: any): Date | null {
+    if (!val) return null;
+    if (typeof val.toDate === 'function') return val.toDate();
+    if (typeof val.seconds === 'number') return new Date(val.seconds * 1000);
+    const d = new Date(val);
+    return isNaN(d.getTime()) ? null : d;
+}
+
+function normalizeYmd(raw: any): string {
+    if (!raw) return '';
+    if (typeof raw === 'string') {
+        const m = raw.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+        return m ? m[1] : '';
+    }
+    const d = toDateSafe(raw);
+    return d ? format(d, 'yyyy-MM-dd') : '';
+}
+
+export function isDepositSale(sale: Sale): boolean {
+    if (sale.tipo_venta === 'anticipo_retenido') return false;
+    return (
+        sale.tipo_venta === 'anticipo' ||
+        sale.pago_estado === 'deposit_paid' ||
+        String(sale.id || '').startsWith('deposit_')
+    );
+}
+
+export function extractReservationIdFromSale(sale: Sale): string {
+    if (sale.reservationId) return String(sale.reservationId);
+    const id = String(sale.id || '');
+    if (id.startsWith('deposit_')) {
+        return id.replace(/^deposit_/, '').replace(/_\d{13}$/, '');
+    }
+    return '';
+}
+
+export interface PopulatedSale extends Sale {
+    professionalNames: string;
+    isFutureDayDeposit: boolean;
+    reservationFecha?: string;
 }
 
 export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: number) {
@@ -128,7 +170,75 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
         }
     }, [salesDataFromHook]);
 
-    const loading = salesLoading || clientsLoading || professionalsLoading || usersLoading;
+    // 2.c Fetch ONLY needed reservations for deposit sales (to detect future-day appointments)
+    const fetchedReservationIds = useRef<Set<string>>(new Set());
+    const lastResQueryKey = useRef<number>(queryKey);
+    const [reservationDateMap, setReservationDateMap] = useState<Map<string, string>>(() => new Map());
+    const [reservationsLoading, setReservationsLoading] = useState(false);
+
+    useEffect(() => {
+        if (lastResQueryKey.current !== queryKey) {
+            lastResQueryKey.current = queryKey;
+            fetchedReservationIds.current.clear();
+        }
+        if (!salesDataFromHook || salesDataFromHook.length === 0) return;
+
+        const uniqueResIds = Array.from(
+            new Set(
+                salesDataFromHook
+                    .filter(isDepositSale)
+                    .map(extractReservationIdFromSale)
+                    .filter(Boolean)
+            )
+        );
+        const idsToFetch = uniqueResIds.filter(id => !fetchedReservationIds.current.has(id));
+
+        if (idsToFetch.length > 0) {
+            const fetchReservations = async () => {
+                setReservationsLoading(true);
+                try {
+                    const chunks: string[][] = [];
+                    for (let i = 0; i < idsToFetch.length; i += 30) {
+                        chunks.push(idsToFetch.slice(i, i + 30));
+                    }
+
+                    const entries: Array<[string, string]> = [];
+                    await Promise.all(
+                        chunks.map(async (chunk) => {
+                            const q = query(
+                                collection(db, 'reservas'),
+                                where(documentId(), 'in', chunk)
+                            );
+                            const snapshot = await getDocs(q);
+                            snapshot.docs.forEach(docSnap => {
+                                const data = docSnap.data();
+                                const ymd = normalizeYmd(data?.fecha || data?.date);
+                                if (ymd) {
+                                    entries.push([docSnap.id, ymd]);
+                                }
+                            });
+                        })
+                    );
+
+                    idsToFetch.forEach(id => fetchedReservationIds.current.add(id));
+                    if (entries.length > 0) {
+                        setReservationDateMap(prev => {
+                            const next = new Map(prev);
+                            entries.forEach(([id, ymd]) => next.set(id, ymd));
+                            return next;
+                        });
+                    }
+                } catch (err) {
+                    console.error("Error fetching linked reservations for deposits", err);
+                } finally {
+                    setReservationsLoading(false);
+                }
+            };
+            fetchReservations();
+        }
+    }, [salesDataFromHook, queryKey]);
+
+    const loading = salesLoading || clientsLoading || professionalsLoading || usersLoading || reservationsLoading;
 
     // 3. Filter in Memory (Local & Payment Method) + Sort
     const filteredSales = useMemo(() => {
@@ -195,30 +305,54 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
         return map;
     }, [professionals, users]);
 
-    const populatedSales = useMemo(() => {
+    const populatedSales = useMemo<PopulatedSale[]>(() => {
         if (!filteredSales) return [];
-        return filteredSales.map(sale => ({
-            ...sale,
-            client: clientMap.get(sale.cliente_id),
-            professionalNames: sale.items?.map(item => sellerMap.get(item.barbero_id)).filter(Boolean).join(', ') || 'N/A'
-        }));
-    }, [filteredSales, clientMap, sellerMap]);
+        return filteredSales.map(sale => {
+            const depositSale = isDepositSale(sale);
+            const resId = depositSale ? extractReservationIdFromSale(sale) : '';
+            const reservationFecha = depositSale
+                ? (reservationDateMap.get(resId) || normalizeYmd((sale as any).fecha_cita))
+                : '';
+            const paymentDateObj = toDateSafe(sale.fecha_hora_venta);
+            const paymentDateStr = paymentDateObj ? format(paymentDateObj, 'yyyy-MM-dd') : '';
+            const isFutureDayDeposit = Boolean(
+                depositSale &&
+                reservationFecha &&
+                paymentDateStr &&
+                reservationFecha > paymentDateStr
+            );
+
+            return {
+                ...sale,
+                client: clientMap.get(sale.cliente_id),
+                professionalNames: sale.items?.map(item => sellerMap.get(item.barbero_id)).filter(Boolean).join(', ') || 'N/A',
+                isFutureDayDeposit,
+                reservationFecha: reservationFecha || undefined,
+            };
+        });
+    }, [filteredSales, clientMap, sellerMap, reservationDateMap]);
 
     // 5. Calculate Totals (Chart Data)
     const salesData = useMemo(() => {
         if (!populatedSales) {
             return {
-                totalSales: { data: [], total: 0, dataLabels: ['Servicios', 'Productos'] },
+                totalSales: { data: [], total: 0, dataLabels: ['Servicios', 'Productos', 'Anticipos días posteriores'] },
                 paymentMethods: { data: [], total: 0, dataLabels: ['Efectivo', 'Terminal Point', 'Transferencia', 'Pagos en Línea'] }
             };
         }
 
         const salesByType = populatedSales.reduce((acc, sale) => {
             const saleTotal = getSaleActualRevenue(sale);
+            if (saleTotal <= 0) return acc;
+
+            if (sale.isFutureDayDeposit) {
+                acc['Anticipos días posteriores'] = (acc['Anticipos días posteriores'] || 0) + saleTotal;
+                return acc;
+            }
 
             const computedSaleSubtotal = sale.subtotal || sale.items?.reduce((sum, it: any) => sum + (it.subtotal ?? (((it.precio || 0) * (it.cantidad || 1)))), 0) || saleTotal || 1;
 
-            if (sale.items && Array.isArray(sale.items)) {
+            if (sale.items && Array.isArray(sale.items) && sale.items.length > 0) {
                 sale.items.forEach(item => {
                     const type = (item as any).tipo === 'producto'
                         ? 'Productos'
@@ -230,6 +364,9 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
                     const proportionalTotal = proportion * saleTotal;
                     acc[type] = (acc[type] || 0) + proportionalTotal;
                 });
+            } else {
+                const fallbackType = sale.tipo_venta === 'recarga_monedero' ? 'Recargas Saldo' : 'Servicios';
+                acc[fallbackType] = (acc[fallbackType] || 0) + saleTotal;
             }
             return acc;
         }, {} as Record<string, number>);
@@ -320,11 +457,16 @@ export function useInvoicedSales(activeFilters: InvoicedSalesFilters, queryKey: 
             return acc + getSaleActualRevenue(sale);
         }, 0);
 
+        const totalSalesDataLabels = ['Servicios', 'Productos', 'Anticipos días posteriores'];
+        if ((salesByType['Recargas Saldo'] || 0) > 0) {
+            totalSalesDataLabels.push('Recargas Saldo');
+        }
+
         return {
             totalSales: {
                 data: Object.entries(salesByType).map(([name, value]) => ({ name, value })),
                 total: totalSales,
-                dataLabels: ['Servicios', 'Productos'],
+                dataLabels: totalSalesDataLabels,
             },
             paymentMethods: {
                 data: Object.entries(salesByPaymentMethod).map(([name, value]) => ({ name, value })),

@@ -1206,7 +1206,23 @@ export default function AgendaView() {
       const isSandboxRes = Boolean((selectedReservation as any)?.isSandbox);
       const resId = selectedReservation.id;
       const total = (computedTotal && computedTotal > 0) ? computedTotal : (selectedReservation.total || selectedReservation.precio || 0);
-      const saldoPendiente = Math.max(0, total - depositAmount);
+      const isAlreadyDepositState =
+        selectedReservation.pago_estado === 'deposit_paid' ||
+        (selectedReservation as any).pago_estado === 'anticipo_pagado';
+      const previousPaid = isAlreadyDepositState
+        ? Math.max(
+            0,
+            Number(
+              (selectedReservation as any).anticipo_pagado ??
+              (selectedReservation as any).anticipoPagado ??
+              (selectedReservation as any).monto_anticipo ??
+              (selectedReservation as any).monto_pagado_real ??
+              0
+            )
+          )
+        : 0;
+      const accumulatedDeposit = Math.round((previousPaid + depositAmount) * 100) / 100;
+      const saldoPendiente = Math.max(0, total - accumulatedDeposit);
       // Keep 'deposit_paid' even when depositAmount covers 100% of total so the appointment
       // still goes through normal POS checkout / closure on the day of the service
       const resolvedPagoEstado = 'deposit_paid';
@@ -1263,15 +1279,15 @@ export default function AgendaView() {
           total: total,
           estado: 'Confirmado',
           pago_estado: resolvedPagoEstado,
-          anticipo_esperado: depositAmount,
-          monto_anticipo: depositAmount,
-          anticipo_pagado: depositAmount,
-          anticipoPagado: depositAmount,
-          monto_pagado: depositAmount,
+          anticipo_esperado: Math.max(Number((selectedReservation as any).anticipo_esperado || 0), accumulatedDeposit),
+          monto_anticipo: accumulatedDeposit,
+          anticipo_pagado: accumulatedDeposit,
+          anticipoPagado: accumulatedDeposit,
+          monto_pagado: accumulatedDeposit,
           saldo_pendiente: saldoPendiente,
-          monto_pagado_real: depositAmount,
+          monto_pagado_real: accumulatedDeposit,
           metodo_pago_anticipo: paymentMethod,
-          deposit_payment_id: depositSaleId,
+          deposit_payment_id: selectedReservation.deposit_payment_id || depositSaleId,
           deposit_paid_at: Timestamp.now(),
           anticipo_en_sucursal: true,
           whatsappConfirmationSent: true,

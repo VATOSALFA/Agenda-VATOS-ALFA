@@ -223,7 +223,19 @@ export async function POST(req: NextRequest) {
             const resTotal = Number(existingResData.precio || resItemsSum || existingResData.total || existingResData.totalAmount || 0);
             const expectedDep = Number(existingResData.anticipo_esperado || 0);
             const pendingBal = Number(existingResData.saldo_pendiente || 0);
-            const rawCandidate = expectedDep > 0 ? Math.max(1, expectedDep - alreadyPaidOnExisting) : (pendingBal > 0 ? pendingBal : resTotal);
+            let depositPctFallback = 50;
+            try {
+                const reglasDoc = await db.collection('configuracion').doc('reglas_reservas').get();
+                const cfgPct = Number(reglasDoc.data()?.anticipo_porcentaje_defecto ?? 50);
+                if (cfgPct > 0 && cfgPct <= 100) depositPctFallback = cfgPct;
+            } catch {}
+            const policyDep = Math.round((resTotal * depositPctFallback) / 100);
+            const effectiveExpectedDep = alreadyPaidOnExisting > 0
+                ? Math.max(expectedDep, policyDep)
+                : expectedDep;
+            const rawCandidate = effectiveExpectedDep > alreadyPaidOnExisting
+                ? Math.max(1, effectiveExpectedDep - alreadyPaidOnExisting)
+                : (pendingBal > 0 ? pendingBal : resTotal);
             if (rawCandidate > 0) {
                 serverCalculatedFullAmount = resTotal > 0 ? resTotal : rawCandidate;
                 serverCalculatedMinAmount = Math.min(serverCalculatedFullAmount, rawCandidate);

@@ -9,6 +9,7 @@ import { getMexicoDateInfo, sanitizeExecutiveMessage } from '@/lib/ai/agent-util
 import { checkRateLimit } from '@/lib/server-auth';
 import { WEAK_BLOCKED_AUTH_CODES } from '@/lib/auth-code-validator';
 import { cancelReservationWithWalletPolicyServer } from '@/lib/services/reservation-cancellation-server';
+import { DEFAULT_BOOKING_RULES } from '@/lib/booking-rules';
 
 function serializeDocDate(val: any): string {
   if (!val) return new Date().toISOString();
@@ -463,6 +464,23 @@ export async function processGerenciaAgentMessage({
     };
   }
 
+  let liveMinThreshold = DEFAULT_BOOKING_RULES.anticipo_monto_minimo;
+  let liveDepositPct = DEFAULT_BOOKING_RULES.anticipo_porcentaje_defecto;
+  let liveOpenStart = DEFAULT_BOOKING_RULES.anticipo_horario_apertura_hora || '10:00';
+  let liveOpenEnd = DEFAULT_BOOKING_RULES.anticipo_horario_apertura_hora_fin || '10:30';
+  let liveDepTolerance = DEFAULT_BOOKING_RULES.tolerancia_anticipo_minutos || 30;
+  try {
+    const reglasSnap = await db.collection('configuracion').doc('reglas_reservas').get();
+    if (reglasSnap.exists) {
+      const rd = reglasSnap.data() || {};
+      if (Number(rd.anticipo_monto_minimo) > 0) liveMinThreshold = Number(rd.anticipo_monto_minimo);
+      if (Number(rd.anticipo_porcentaje_defecto) > 0) liveDepositPct = Number(rd.anticipo_porcentaje_defecto);
+      if (rd.anticipo_horario_apertura_hora) liveOpenStart = String(rd.anticipo_horario_apertura_hora);
+      if (rd.anticipo_horario_apertura_hora_fin) liveOpenEnd = String(rd.anticipo_horario_apertura_hora_fin);
+      if (Number(rd.tolerancia_anticipo_minutos) > 0) liveDepTolerance = Number(rd.tolerancia_anticipo_minutos);
+    }
+  } catch (_) {}
+
   const historyText = recentDocs
     .slice(0, -1)
     .map((d) => {
@@ -522,7 +540,7 @@ En la sesión de Beatriz (Administradora del Local), **tienes plenas facultades 
    - Cuando el celular de 10 dígitos ya existe en la base de datos y corresponde al cliente (o cuando solo te da el celular de un cliente ya registrado, ej. *"agenda al 4428259334 mañana a la 1:00pm con Alfredo"*):
      * La herramienta verifica el celular exacto, resuelve su perfil registrado (ej. Rigoberto Leon, Cliente #311), valida que no colisione con descansos, bloqueos ni citas existentes y registra la cita de inmediato en la cuadrícula de la agenda.
      * **DETECCIÓN DE ANTICIPO Y OPCIONES DE EXENCIÓN PARA BEATRIZ:**
-       - La herramienta evalúa automáticamente las reglas de anticipo (apertura 10:00–10:30 AM, importe >= $190.00 MXN, servicios con anticipo obligatorio o historial de inasistencias).
+       - La herramienta evalúa automáticamente las reglas de anticipo (apertura ${liveOpenStart}–${liveOpenEnd} AM, importe >= $${liveMinThreshold.toFixed(2)} MXN al ${liveDepositPct}%, servicios con anticipo obligatorio o historial de inasistencias, tolerancia ${liveDepTolerance} min).
        - Si el cliente ya está marcado como **Exento de Anticipo** (\`exento_anticipo: true\`), la cita se confirma al 100% sin pedir anticipo.
        - Si la cita **SÍ requiere anticipo** (y Beatriz no te pidió exentarla desde el inicio), la herramienta agenda la cita como **Tentativa / Pendiente de Anticipo (con 30 minutos de tolerancia)** y te devuelve \`requiereAnticipo: true\` junto con \`montoAnticipo\`.
        - En ese caso, **avísale inmediatamente a Beatriz**: *"Bety, ya tengo lista y agendada la cita de [Cliente], pero por las reglas del sistema solicita un anticipo de $[Monto] MXN (30 min de tolerancia). ¿Deseas que le ponga un código de exento por esta ocasión, o prefieres que marque a [Cliente] en la sección de Clientes como Exento de Anticipo permanentemente?"*

@@ -29,6 +29,7 @@ interface ClientSummaryAndDepositCardProps {
   currentTotal: number;
   depositAmountCalculated: number;
   effectiveDepositAmount: number;
+  existingPaidDeposit?: number;
   clientStats: {
     totalCitas: number;
     asistidasCount: number;
@@ -71,6 +72,7 @@ export function ClientSummaryAndDepositCard({
   currentTotal,
   depositAmountCalculated,
   effectiveDepositAmount,
+  existingPaidDeposit = 0,
   clientStats,
   isClientStatsExpanded,
   setIsClientStatsExpanded,
@@ -309,7 +311,9 @@ export function ClientSummaryAndDepositCard({
                   : 'Manual'}
               </Badge>
               <span className="text-xs font-bold text-foreground font-sans hidden sm:inline">
-                (${formatMoney(effectiveDepositAmount)})
+                {existingPaidDeposit > 0 && effectiveDepositAmount > existingPaidDeposit
+                  ? `($${formatMoney(existingPaidDeposit)} / $${formatMoney(effectiveDepositAmount)})`
+                  : `($${formatMoney(effectiveDepositAmount)})`}
               </span>
               {isDepositRuleExpanded ? (
                 <ChevronUp className="h-4 w-4 text-muted-foreground" />
@@ -374,8 +378,24 @@ export function ClientSummaryAndDepositCard({
                           : 'text-blue-600 dark:text-blue-400'
                       }
                     >
-                      Anticipo: <strong>${formatMoney(effectiveDepositAmount)} MXN</strong>
+                      Anticipo requerido: <strong>${formatMoney(effectiveDepositAmount)} MXN</strong>
                     </span>
+                    {existingPaidDeposit > 0 && (
+                      <>
+                        <span>•</span>
+                        <span className="text-blue-500">
+                          Pagado: <strong>${formatMoney(existingPaidDeposit)} MXN</strong>
+                        </span>
+                        {effectiveDepositAmount > existingPaidDeposit && (
+                          <>
+                            <span>•</span>
+                            <span className="text-red-500">
+                              Falta: <strong>${formatMoney(effectiveDepositAmount - existingPaidDeposit)} MXN</strong>
+                            </span>
+                          </>
+                        )}
+                      </>
+                    )}
                   </div>
                   {manualDepositEnabled && !isAnticipoRequired && (
                     <button
@@ -451,9 +471,15 @@ export function ClientSummaryAndDepositCard({
                 )}
               >
                 {depositPaid ? (
-                  <span className="font-bold text-blue-400">
-                    ✓ Anticipo comprobado y registrado en el sistema
-                  </span>
+                  existingPaidDeposit > 0 && effectiveDepositAmount > existingPaidDeposit ? (
+                    <span className="font-bold text-blue-400">
+                      ✓ Ya pagado: ${formatMoney(existingPaidDeposit)} MXN • Faltan ${formatMoney(effectiveDepositAmount - existingPaidDeposit)} MXN para completar el anticipo (cobrar al guardar en Detalle / Link SPEI)
+                    </span>
+                  ) : (
+                    <span className="font-bold text-blue-400">
+                      ✓ Anticipo comprobado y registrado en el sistema
+                    </span>
+                  )
                 ) : (
                   <span className="text-muted-foreground">
                     ⏱️ Tolerancia de <strong>30 minutos</strong> para pago por Link, Terminal o Caja (o código de 4 dígitos para omitir).

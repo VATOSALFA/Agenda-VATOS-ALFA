@@ -677,9 +677,12 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
         <div className="flex flex-col min-h-screen bg-background text-foreground animation-fade-in pb-20">
 
             {/* Header */}
-            <header className="sticky top-0 z-50 w-full border-b border-border/80 bg-muted/90 md:backdrop-blur md:supports-[backdrop-filter]:bg-muted/80">
-                <div className="container flex h-16 items-center justify-between px-4 md:px-6">
-                    <div className="flex items-center gap-2 font-bold text-xl tracking-tight">
+            <header className="sticky top-0 z-50 w-full bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] border-b border-[#2d3a60]/60 shadow-[0_4px_20px_-4px_rgba(0,0,0,0.3)] backdrop-blur-sm">
+                <div className="absolute inset-0 overflow-hidden pointer-events-none" aria-hidden="true">
+                    <div className="header-light-beam" />
+                </div>
+                <div className="container relative z-10 flex h-16 items-center justify-between px-4 md:px-6">
+                    <div className="flex items-center gap-2 font-bold text-xl tracking-tight text-white">
                         <Link href="/" prefetch={false} className="flex items-center gap-2" aria-label={companyName}>
                             <Image 
                                 src="/logo-v-400x400.webp" 
@@ -688,11 +691,17 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
                                 height={36}
                                 priority
                                 unoptimized={true}
-                                className="h-9 w-9 rounded-full object-cover border border-slate-300 aspect-square" 
+                                className="h-9 w-9 rounded-full object-cover border border-slate-600/70 aspect-square" 
                             />
-                            <span className="hidden sm:inline-block">{companyName}</span>
+                            <span className="hidden sm:inline-block text-white">{companyName}</span>
                         </Link>
                     </div>
+
+                    <div
+                        data-seasonal-slot="header"
+                        className="hidden md:flex flex-1 min-w-[72px] h-16 items-end justify-center relative pointer-events-none"
+                        aria-hidden="true"
+                    />
 
                     <div className="flex gap-2 sm:gap-3 items-center">
                         {/* 0. Botón Descargar App Oficial (Visible en tablet/desktop; en móvil va dentro del menú hamburguesa) */}
@@ -744,9 +753,9 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
                                 setSelectedBranch(val);
                             }}
                         >
-                            <SelectTrigger aria-label="Seleccionar sucursal" className="h-auto p-0 border-0 border-none bg-transparent hover:bg-transparent text-xs font-semibold text-foreground hover:text-blue-600 transition-colors shadow-none focus:ring-0 focus:outline-none focus-visible:ring-0 w-auto gap-1 cursor-pointer max-w-[130px] sm:max-w-none">
+                            <SelectTrigger aria-label="Seleccionar sucursal" className="h-auto p-0 border-0 border-none bg-transparent hover:bg-transparent text-xs font-semibold text-slate-200 hover:text-white transition-colors shadow-none focus:ring-0 focus:outline-none focus-visible:ring-0 w-auto gap-1 cursor-pointer max-w-[130px] sm:max-w-none">
                                 <div className="flex items-center gap-1 truncate">
-                                    <MapPin className="h-3.5 w-3.5 text-blue-500 shrink-0" />
+                                    <MapPin className="h-3.5 w-3.5 text-blue-400 shrink-0" />
                                     <SelectValue placeholder="Suc. Sombrerete" />
                                 </div>
                             </SelectTrigger>
@@ -771,7 +780,7 @@ export default function LandingPageClient({ initialData }: { initialData?: Publi
                         </Select>
 
                         {/* 3. Derecha en Desktop: Blog */}
-                        <Link href="/blog" prefetch={false} className="hidden md:inline-block text-sm font-medium hover:text-primary transition-colors text-muted-foreground hover:text-foreground">
+                        <Link href="/blog" prefetch={false} className="hidden md:inline-block text-sm font-medium text-slate-300 hover:text-white transition-colors">
                             Blog
                         </Link>
 

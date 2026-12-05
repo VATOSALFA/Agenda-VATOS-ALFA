@@ -138,18 +138,43 @@ export default function TipsPage() {
             .filter(sale => (sale.propina && Number(sale.propina) > 0))
             // Filtrar por Local ACTIVO
             .filter(sale => activeFilters.local === 'todos' || sale.local_id === activeFilters.local)
-            // Filtrar por Profesional ACTIVO
+            // Filtrar por Profesional ACTIVO (priorizar propina_detalles sobre items)
             .filter(sale => {
                 if (activeFilters.professional === 'todos') return true;
+                const explicitTipBarbers = Array.isArray(sale.propina_detalles)
+                    ? sale.propina_detalles.filter((d: any) => d?.barbero_id && professionals?.some(p => p.id === d.barbero_id))
+                    : [];
+                if (explicitTipBarbers.length > 0) {
+                    return explicitTipBarbers.some((d: any) => d.barbero_id === activeFilters.professional);
+                }
                 return sale.items?.some((item: any) => item.barbero_id === activeFilters.professional);
             })
             .map(sale => {
-                const allBarberIds = Array.from(new Set(sale.items?.map((i: any) => i.barbero_id).filter(Boolean)));
-                const uniqueBarberIds = allBarberIds.filter(id => professionals?.some(p => p.id === id));
+                const explicitTipBarbers = Array.isArray(sale.propina_detalles)
+                    ? sale.propina_detalles.filter((d: any) => d?.barbero_id && professionals?.some(p => p.id === d.barbero_id))
+                    : [];
+
+                const uniqueBarberIds = explicitTipBarbers.length > 0
+                    ? Array.from(new Set(explicitTipBarbers.map((d: any) => d.barbero_id)))
+                    : Array.from(new Set(sale.items?.map((i: any) => i.barbero_id).filter((id: string) => Boolean(id) && professionals?.some(p => p.id === id))));
+
                 const professionalNames = uniqueBarberIds.map((id: any) => {
                     const prof = professionals?.find(p => p.id === id);
                     return prof ? prof.name : 'Desconocido';
                 }).join(', ');
+
+                const resolvedTipAmount = (() => {
+                    if (activeFilters.professional !== 'todos' && explicitTipBarbers.length > 0) {
+                        const matched = explicitTipBarbers.filter((d: any) => d.barbero_id === activeFilters.professional);
+                        const sum = matched.reduce((acc: number, d: any) => acc + Number(d.monto || 0), 0);
+                        if (sum > 0) return sum;
+                        return Number(sale.propina) / explicitTipBarbers.length;
+                    }
+                    if (activeFilters.professional !== 'todos' && uniqueBarberIds.length > 1) {
+                        return Number(sale.propina) / uniqueBarberIds.length;
+                    }
+                    return Number(sale.propina);
+                })();
 
                 const localName = locales?.find(l => l.id === sale.local_id)?.name || 'Local desconocido';
 
@@ -164,7 +189,7 @@ export default function TipsPage() {
                     localName: localName,
                     clientName: clientName,
                     professionalName: professionalNames || 'Sin asignar',
-                    tip: Number(sale.propina)
+                    tip: resolvedTipAmount
                 };
             });
     }, [rawSales, activeFilters, locales, professionals, clients]);

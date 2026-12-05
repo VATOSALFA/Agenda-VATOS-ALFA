@@ -152,15 +152,29 @@ export async function dispatchClientPushNotification(params: DispatchPushParams)
     let expoSent = 0;
     const staleExpoTokens: string[] = [];
 
+    const preferredChannelId =
+      typeof client.data.notificationChannelId === 'string' &&
+      /^[a-z0-9_]{3,64}$/.test(client.data.notificationChannelId)
+        ? client.data.notificationChannelId
+        : type === 'turn_ready'
+        ? 'vatos_turnos'
+        : 'vatos_alfa_tech_v1';
+
+    const preferredSoundFile =
+      typeof client.data.notificationSoundFile === 'string' &&
+      /^[a-z0-9_]{3,64}\.wav$/.test(client.data.notificationSoundFile)
+        ? client.data.notificationSoundFile
+        : 'default';
+
     if (expoTokens.length > 0) {
       try {
         const messages = expoTokens.map((to) => ({
           to,
-          sound: 'default',
+          sound: preferredSoundFile,
           title: title.slice(0, 120),
           body: body.slice(0, 320),
           data: payloadData,
-          channelId: type === 'turn_ready' ? 'vatos_turnos' : 'default',
+          channelId: preferredChannelId,
           priority: 'high',
         }));
 
@@ -205,11 +219,15 @@ export async function dispatchClientPushNotification(params: DispatchPushParams)
           data: payloadData,
           android: {
             priority: 'high',
+            notification: {
+              channelId: preferredChannelId,
+              sound: preferredSoundFile === 'default' ? 'default' : preferredSoundFile.replace(/\.wav$/, ''),
+            },
           },
           apns: {
             payload: {
               aps: {
-                sound: 'default',
+                sound: preferredSoundFile,
               },
             },
           },

@@ -78,6 +78,17 @@ export async function POST(req: NextRequest) {
       pushTokenUpdatedAt: FieldValue.serverTimestamp(),
     };
 
+    const rawTone = String(body?.notificationTone || '').trim().slice(0, 64);
+    const rawChannelId = String(body?.notificationChannelId || '').trim();
+    const rawSoundFile = String(body?.notificationSoundFile || '').trim();
+    if (rawTone) updatePayload.notificationTone = rawTone;
+    if (/^[a-z0-9_]{3,64}$/.test(rawChannelId)) {
+      updatePayload.notificationChannelId = rawChannelId;
+    }
+    if (/^[a-z0-9_]{3,64}\.wav$/.test(rawSoundFile)) {
+      updatePayload.notificationSoundFile = rawSoundFile;
+    }
+
     if (expoPushToken) {
       updatePayload.expoPushToken = expoPushToken;
       updatePayload.expoPushTokens = FieldValue.arrayUnion(expoPushToken);

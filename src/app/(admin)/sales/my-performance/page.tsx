@@ -140,16 +140,29 @@ export default function MyPerformancePage() {
     const myCommissionSummary = myCommissionsList.find(s => s.professionalId === effectiveProfessionalId);
 
     // Calculate tips from sales just for this professional
-    const myTips = mySales.flatMap(sale => sale.propina && Number(sale.propina) > 0 ? [{
-        id: sale.id,
-        fecha: sale.fecha_hora_venta?.seconds ? new Date(sale.fecha_hora_venta.seconds * 1000) : new Date(sale.fecha_hora_venta),
-        monto: Number(sale.propina) / sale.items.filter(i => professionals.some(p => p.id === i.barbero_id)).length,
-        cliente: sale.client ? `${sale.client.nombre} ${sale.client.apellido || ''}` : 'Cliente General',
-        metodo: sale.metodo_pago
-    }] : []).filter(item => {
-        // filter logic is simplified: actually if the sale is linked to the professional, they get an even split
-        // wait, useCommissionsData already calculates tipSummary!
-        return true;
+    const myTips = mySales.flatMap(sale => {
+        if (!sale.propina || Number(sale.propina) <= 0) return [];
+        const explicitDetails = Array.isArray((sale as any).propina_detalles)
+            ? (sale as any).propina_detalles.filter((d: any) => d?.barbero_id)
+            : [];
+        let tipMonto = 0;
+        if (explicitDetails.length > 0 && effectiveProfessionalId) {
+            const mine = explicitDetails.filter((d: any) => d.barbero_id === effectiveProfessionalId);
+            if (mine.length === 0) return [];
+            const sum = mine.reduce((acc: number, d: any) => acc + Number(d.monto || 0), 0);
+            tipMonto = sum > 0 ? sum : Number(sale.propina) / explicitDetails.length;
+        } else {
+            const validBarbers = sale.items.filter(i => professionals.some(p => p.id === i.barbero_id));
+            if (validBarbers.length === 0) return [];
+            tipMonto = Number(sale.propina) / validBarbers.length;
+        }
+        return [{
+            id: sale.id,
+            fecha: sale.fecha_hora_venta?.seconds ? new Date(sale.fecha_hora_venta.seconds * 1000) : new Date(sale.fecha_hora_venta),
+            monto: tipMonto,
+            cliente: sale.client ? `${sale.client.nombre} ${sale.client.apellido || ''}` : 'Cliente General',
+            metodo: (sale as any).propina_metodo || sale.metodo_pago
+        }];
     });
 
     const tipSummary = myCommissionSummary ? myCommissionSummary.details.filter(d => d.itemType === 'propina').reduce((acc, curr) => acc + curr.commissionAmount, 0) : 0;

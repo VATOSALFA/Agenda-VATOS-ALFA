@@ -1154,6 +1154,12 @@ export default function Header() {
 
             {/* Botón Janet CEO movido a Configuración en el sidebar */}
           </nav>
+          {/* Espacio libre de la franja azul reservado para decoración de temporada (ej. muñeco de nieve) */}
+          <div
+            data-seasonal-slot="header"
+            className="hidden md:flex flex-1 min-w-[72px] h-16 items-end justify-center relative pointer-events-none"
+            aria-hidden="true"
+          />
           <div className="ml-auto flex items-center space-x-1 sm:space-x-1.5 shrink-0 z-10">
             <TooltipProvider delayDuration={150}>
               {/* Escanear QR */}

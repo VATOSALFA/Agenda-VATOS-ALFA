@@ -144,6 +144,9 @@ export default function InvoicedSalesPage() {
         cliente_id: '',
         detalle: '',
         barbero_id: '',
+        propina: 0,
+        propina_barbero_id: '',
+        propina_metodo: '',
         metodo_pago: '',
         total: 0,
         descuento_valor: 0,
@@ -676,11 +679,20 @@ export default function InvoicedSalesPage() {
             } else if (typeof sale.fecha_hora_venta === 'string') {
                 dateStr = sale.fecha_hora_venta;
             }
+            const primaryItemBarberId = sale.items?.[0]?.barbero_id || '';
+            const initialTipBarberId =
+                (Array.isArray(sale.propina_detalles) && sale.propina_detalles.length > 0
+                    ? sale.propina_detalles[0].barbero_id
+                    : '') || primaryItemBarberId;
+
             setEditForm({
                 fecha_hora_venta: dateStr,
                 cliente_id: sale.cliente_id || '',
                 detalle: sale.items?.map(i => i.nombre).join(', ') || '',
-                barbero_id: sale.items?.[0]?.barbero_id || '',
+                barbero_id: primaryItemBarberId,
+                propina: Number(sale.propina || 0),
+                propina_barbero_id: initialTipBarberId,
+                propina_metodo: String((sale as any).propina_metodo || sale.metodo_pago || ''),
                 metodo_pago: sale.metodo_pago || '',
                 total: sale.total || 0,
                 descuento_valor: sale.descuento?.valor || 0,
@@ -705,34 +717,137 @@ export default function InvoicedSalesPage() {
         try {
             const saleRef = doc(db, 'ventas', saleToEdit.id);
             const newDate = new Date(editForm.fecha_hora_venta);
+            const originalPrimaryBarberId = saleToEdit.items?.[0]?.barbero_id || '';
+            const nextTipAmount = Math.max(0, Number(editForm.propina || 0));
 
             const updateData: any = {
                 fecha_hora_venta: Timestamp.fromDate(newDate),
                 cliente_id: editForm.cliente_id,
                 metodo_pago: editForm.metodo_pago,
                 total: editForm.total,
+                propina: nextTipAmount,
                 descuento: {
                     valor: editForm.descuento_valor,
                     tipo: editForm.descuento_tipo,
                 },
             };
 
-            // Update item names if detalle changed
-            if (saleToEdit.items && saleToEdit.items.length > 0) {
+            // Sincronizar monto_pagado_real cuando se edita el total en una venta liquidada sin anticipo previo
+            const priorAnticipo = Number(saleToEdit.anticipoPagado ?? (saleToEdit as any).anticipo_pagado ?? 0);
+            const priorWallet = Number((saleToEdit as any).pago_monedero ?? saleToEdit.detalle_pago_combinado?.monedero ?? 0);
+            if (
+                saleToEdit.pago_estado === 'Pagado' &&
+                priorAnticipo <= 0 &&
+                priorWallet <= 0 &&
+                editForm.metodo_pago !== 'combinado'
+            ) {
+                updateData.monto_pagado_real = editForm.total;
+            }
+
+            // Actualizar items conservando precios/otros profesionales si solo se cambió el principal
+            let updatedItems = saleToEdit.items || [];
+            if (updatedItems.length > 0) {
                 const detalleNames = editForm.detalle.split(',').map(d => d.trim());
-                const updatedItems = saleToEdit.items.map((item, idx) => ({
-                    ...item,
-                    nombre: detalleNames[idx] || item.nombre,
-                    barbero_id: editForm.barbero_id || item.barbero_id,
-                }));
+                const barberChanged = editForm.barbero_id && editForm.barbero_id !== originalPrimaryBarberId;
+                updatedItems = updatedItems.map((item, idx) => {
+                    const shouldReplaceBarber =
+                        Boolean(editForm.barbero_id) &&
+                        (updatedItems.length === 1 ||
+                            (barberChanged && (item.barbero_id === originalPrimaryBarberId || !item.barbero_id)));
+                    return {
+                        ...item,
+                        nombre: detalleNames[idx] || item.nombre,
+                        barbero_id: shouldReplaceBarber ? editForm.barbero_id : item.barbero_id,
+                    };
+                });
                 updateData.items = updatedItems;
+            }
+
+            // Sincronizar propina_detalles y propina_metodo para que comprobante, comisiones y reportes cuadren
+            if (nextTipAmount > 0) {
+                const existingDetails = Array.isArray(saleToEdit.propina_detalles) ? saleToEdit.propina_detalles : [];
+                const wasMultiTip = existingDetails.length > 1;
+                const prevTipBarber = existingDetails[0]?.barbero_id || originalPrimaryBarberId;
+                const resolvedTipBarber =
+                    editForm.propina_barbero_id ||
+                    editForm.barbero_id ||
+                    updatedItems[0]?.barbero_id ||
+                    '';
+
+                if (wasMultiTip && editForm.propina_barbero_id === prevTipBarber) {
+                    // Preservar reparto entre múltiples profesionales y reemplazar solo al profesional principal si cambió
+                    const barberChanged = editForm.barbero_id && editForm.barbero_id !== originalPrimaryBarberId;
+                    const remapped = existingDetails.map((d) => ({
+                        barbero_id:
+                            barberChanged && d.barbero_id === originalPrimaryBarberId
+                                ? editForm.barbero_id
+                                : d.barbero_id,
+                        monto: Math.round((nextTipAmount / existingDetails.length) * 100) / 100,
+                    }));
+                    updateData.propina_detalles = remapped;
+                } else if (resolvedTipBarber) {
+                    updateData.propina_detalles = [
+                        {
+                            barbero_id: resolvedTipBarber,
+                            monto: Math.round(nextTipAmount * 100) / 100,
+                        },
+                    ];
+                }
+
+                updateData.propina_metodo =
+                    editForm.metodo_pago !== 'combinado'
+                        ? editForm.metodo_pago
+                        : (editForm.propina_metodo || (saleToEdit as any).propina_metodo || 'tarjeta');
+            } else {
+                updateData.propina_detalles = [];
             }
 
             await updateDoc(saleRef, updateData);
 
+            // Si la venta está ligada a una reserva y cambió el profesional principal, actualizar también la reserva
+            if (saleToEdit.reservationId && editForm.barbero_id && editForm.barbero_id !== originalPrimaryBarberId) {
+                try {
+                    const resRef = doc(db, 'reservas', saleToEdit.reservationId);
+                    const resSnap = await getDoc(resRef);
+                    if (resSnap.exists()) {
+                        const resData = resSnap.data();
+                        const resUpdates: any = {};
+                        if (Array.isArray(resData.items) && resData.items.length > 0) {
+                            resUpdates.items = resData.items.map((rItem: any) => ({
+                                ...rItem,
+                                barbero_id:
+                                    resData.items.length === 1 || rItem.barbero_id === originalPrimaryBarberId || !rItem.barbero_id
+                                        ? editForm.barbero_id
+                                        : rItem.barbero_id,
+                            }));
+                        }
+                        if (resData.barbero_id === originalPrimaryBarberId || !resData.barbero_id) {
+                            resUpdates.barbero_id = editForm.barbero_id;
+                        }
+                        if (Object.keys(resUpdates).length > 0) {
+                            await updateDoc(resRef, resUpdates);
+                        }
+                    }
+                } catch (resErr) {
+                    console.warn('No se pudo sincronizar el barbero en la reserva asociada:', resErr);
+                }
+            }
+
+            await logAuditAction({
+                action: 'editar_venta',
+                details: `Venta ${saleToEdit.id.slice(0, 8)} actualizada (Profesional: ${editForm.barbero_id || 'N/A'}, Propina: $${nextTipAmount.toFixed(2)} para ${updateData.propina_detalles?.[0]?.barbero_id || 'N/A'})`,
+                userId: user?.uid || 'unknown',
+                userName: user?.displayName || user?.email || 'Recepción',
+                userRole: user?.role || 'Staff',
+                severity: 'info',
+                entityId: saleToEdit.id,
+                localId: saleToEdit.local_id,
+            });
+
+            setQueryKey(prev => prev + 1);
             toast({
                 title: 'Venta actualizada',
-                description: 'Los cambios han sido guardados correctamente.',
+                description: 'Los cambios de la venta y la propina han sido sincronizados correctamente.',
             });
             setIsEditModalOpen(false);
             setSaleToEdit(null);
@@ -1697,18 +1812,18 @@ export default function InvoicedSalesPage() {
             {/* Edit Sale Modal */}
             {saleToEdit && (
                 <Dialog open={isEditModalOpen} onOpenChange={(open) => { if (!open) { setIsEditModalOpen(false); setSaleToEdit(null); } }}>
-                    <DialogContent hideCloseButton className="sm:max-w-lg p-0 overflow-hidden rounded-2xl shadow-2xl border border-slate-800 bg-background">
-                        <div className="bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] text-white p-4 sm:p-5 border-b border-[#2d3a60]/60 flex items-center justify-between shrink-0 relative overflow-hidden">
+                    <DialogContent hideCloseButton className="w-[95vw] sm:max-w-2xl p-0 overflow-hidden rounded-2xl shadow-[0_10px_30px_rgba(59,130,246,0.18)] border-2 border-blue-500 bg-background">
+                        <div className="bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] text-white px-5 py-3.5 border-b border-[#2d3a60]/60 flex items-center justify-between shrink-0 relative overflow-hidden">
                             <div className="header-light-beam" aria-hidden="true" />
                             <div className="relative z-10 flex items-center justify-between w-full">
                                 <div className="flex items-center gap-3">
-                                    <Pencil className="h-5 w-5 text-slate-300 shrink-0" />
+                                    <Pencil className="h-4 w-4 text-slate-300 shrink-0" />
                                     <div>
-                                        <DialogTitle className="text-base sm:text-lg font-bold text-white tracking-wide">
+                                        <DialogTitle className="text-base font-bold text-white tracking-wide">
                                             Editar Venta
                                         </DialogTitle>
                                         <DialogDescription className="text-xs text-slate-300/90">
-                                            Modifica los datos de la venta facturada
+                                            Modifica los datos de la venta facturada y su propina asignada
                                         </DialogDescription>
                                     </div>
                                 </div>
@@ -1721,77 +1836,131 @@ export default function InvoicedSalesPage() {
                                 </button>
                             </div>
                         </div>
-                        <div className="space-y-4 p-5 max-h-[60vh] overflow-y-auto">
-                            <div className="space-y-1.5">
-                                <Label htmlFor="edit-date" className="text-xs font-semibold">Fecha de pago</Label>
-                                <Input
-                                    id="edit-date"
-                                    type="datetime-local"
-                                    value={editForm.fecha_hora_venta}
-                                    onChange={e => setEditForm(prev => ({ ...prev, fecha_hora_venta: e.target.value }))}
-                                    className="rounded-xl h-10 border-border/60"
-                                />
+                        <div className="p-4 sm:p-5 space-y-3.5 max-h-[68vh] overflow-y-auto">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                <div className="space-y-1">
+                                    <Label htmlFor="edit-date" className="text-xs font-semibold">Fecha de pago</Label>
+                                    <Input
+                                        id="edit-date"
+                                        type="datetime-local"
+                                        value={editForm.fecha_hora_venta}
+                                        onChange={e => setEditForm(prev => ({ ...prev, fecha_hora_venta: e.target.value }))}
+                                        className="rounded-xl h-9 text-xs border-border/60"
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <Label htmlFor="edit-client" className="text-xs font-semibold">Cliente</Label>
+                                    <Input
+                                        id="edit-client"
+                                        value={saleToEdit.client ? `${saleToEdit.client.nombre} ${saleToEdit.client.apellido || ''}`.trim() : 'Cliente desconocido'}
+                                        disabled
+                                        className="bg-muted rounded-xl h-9 text-xs border-border/60"
+                                    />
+                                </div>
                             </div>
-                            <div className="space-y-1.5">
-                                <Label htmlFor="edit-client" className="text-xs font-semibold">Cliente</Label>
-                                <Input
-                                    id="edit-client"
-                                    value={saleToEdit.client ? `${saleToEdit.client.nombre} ${saleToEdit.client.apellido || ''}`.trim() : 'Cliente desconocido'}
-                                    disabled
-                                    className="bg-muted rounded-xl h-10 border-border/60"
-                                />
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                <div className="space-y-1">
+                                    <Label htmlFor="edit-detalle" className="text-xs font-semibold">Detalle (servicios/productos)</Label>
+                                    <Input
+                                        id="edit-detalle"
+                                        value={editForm.detalle}
+                                        onChange={e => setEditForm(prev => ({ ...prev, detalle: e.target.value }))}
+                                        placeholder="Ej: Corte de cabello, Barba"
+                                        className="rounded-xl h-9 text-xs border-border/60"
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <Label htmlFor="edit-professional" className="text-xs font-semibold">Profesional que realizó el servicio</Label>
+                                    <Select
+                                        value={editForm.barbero_id}
+                                        onValueChange={(v) =>
+                                            setEditForm(prev => ({
+                                                ...prev,
+                                                barbero_id: v,
+                                                // Si la propina apuntaba al profesional anterior (o estaba vacía), actualizarla automáticamente
+                                                propina_barbero_id:
+                                                    !prev.propina_barbero_id || prev.propina_barbero_id === prev.barbero_id
+                                                        ? v
+                                                        : prev.propina_barbero_id,
+                                            }))
+                                        }
+                                    >
+                                        <SelectTrigger className="rounded-xl h-9 text-xs border-border/60">
+                                            <SelectValue placeholder="Seleccionar profesional" />
+                                        </SelectTrigger>
+                                        <SelectContent className="border-2 border-blue-500 rounded-xl shadow-[0_10px_30px_rgba(59,130,246,0.18)]">
+                                            {professionals?.map(pro => (
+                                                <SelectItem key={pro.id} value={pro.id} className="text-xs">{pro.name}</SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                </div>
                             </div>
-                            <div className="space-y-1.5">
-                                <Label htmlFor="edit-detalle" className="text-xs font-semibold">Detalle (servicios/productos)</Label>
-                                <Input
-                                    id="edit-detalle"
-                                    value={editForm.detalle}
-                                    onChange={e => setEditForm(prev => ({ ...prev, detalle: e.target.value }))}
-                                    placeholder="Ej: Corte de cabello, Barba"
-                                    className="rounded-xl h-10 border-border/60"
-                                />
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                <div className="space-y-1">
+                                    <Label htmlFor="edit-payment" className="text-xs font-semibold">Método de pago</Label>
+                                    <Select value={editForm.metodo_pago} onValueChange={v => setEditForm(prev => ({ ...prev, metodo_pago: v }))}>
+                                        <SelectTrigger className="rounded-xl h-9 text-xs border-border/60">
+                                            <SelectValue placeholder="Seleccionar método" />
+                                        </SelectTrigger>
+                                        <SelectContent className="border-2 border-blue-500 rounded-xl shadow-[0_10px_30px_rgba(59,130,246,0.18)]">
+                                            <SelectItem value="efectivo" className="text-xs">Efectivo</SelectItem>
+                                            <SelectItem value="tarjeta" className="text-xs">Terminal Point</SelectItem>
+                                            <SelectItem value="transferencia" className="text-xs">Transferencia</SelectItem>
+                                            <SelectItem value="mercadopago" className="text-xs">Pagos en Línea</SelectItem>
+                                            <SelectItem value="combinado" className="text-xs">Combinado</SelectItem>
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                                <div className="space-y-1">
+                                    <Label htmlFor="edit-total" className="text-xs font-semibold">Total del servicio/producto ($)</Label>
+                                    <Input
+                                        id="edit-total"
+                                        type="number"
+                                        step="0.01"
+                                        value={editForm.total}
+                                        onChange={e => setEditForm(prev => ({ ...prev, total: parseFloat(e.target.value) || 0 }))}
+                                        className="rounded-xl h-9 text-xs border-border/60 font-sans"
+                                    />
+                                </div>
                             </div>
-                            <div className="space-y-1.5">
-                                <Label htmlFor="edit-professional" className="text-xs font-semibold">Profesional</Label>
-                                <Select value={editForm.barbero_id} onValueChange={v => setEditForm(prev => ({ ...prev, barbero_id: v }))}>
-                                    <SelectTrigger className="rounded-xl h-10 border-border/60">
-                                        <SelectValue placeholder="Seleccionar profesional" />
-                                    </SelectTrigger>
-                                    <SelectContent className="border-2 border-blue-500 rounded-xl shadow-[0_10px_30px_rgba(59,130,246,0.18)]">
-                                        {professionals?.map(pro => (
-                                            <SelectItem key={pro.id} value={pro.id}>{pro.name}</SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-3 rounded-xl bg-muted/20 border border-border/60">
+                                <div className="space-y-1">
+                                    <Label htmlFor="edit-tip" className="text-xs font-semibold">Propina ($)</Label>
+                                    <Input
+                                        id="edit-tip"
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        value={editForm.propina}
+                                        onChange={e => setEditForm(prev => ({ ...prev, propina: Math.max(0, parseFloat(e.target.value) || 0) }))}
+                                        className="rounded-xl h-9 text-xs border-border/60 font-sans"
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <Label htmlFor="edit-tip-professional" className="text-xs font-semibold">Propina asignada a</Label>
+                                    <Select
+                                        value={editForm.propina_barbero_id}
+                                        onValueChange={v => setEditForm(prev => ({ ...prev, propina_barbero_id: v }))}
+                                        disabled={Number(editForm.propina || 0) <= 0}
+                                    >
+                                        <SelectTrigger id="edit-tip-professional" className="rounded-xl h-9 text-xs border-border/60">
+                                            <SelectValue placeholder="Seleccionar profesional" />
+                                        </SelectTrigger>
+                                        <SelectContent className="border-2 border-blue-500 rounded-xl shadow-[0_10px_30px_rgba(59,130,246,0.18)]">
+                                            {professionals?.map(pro => (
+                                                <SelectItem key={pro.id} value={pro.id} className="text-xs">{pro.name}</SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                </div>
                             </div>
-                            <div className="space-y-1.5">
-                                <Label htmlFor="edit-payment" className="text-xs font-semibold">Método de pago</Label>
-                                <Select value={editForm.metodo_pago} onValueChange={v => setEditForm(prev => ({ ...prev, metodo_pago: v }))}>
-                                    <SelectTrigger className="rounded-xl h-10 border-border/60">
-                                        <SelectValue placeholder="Seleccionar método" />
-                                    </SelectTrigger>
-                                    <SelectContent className="border-2 border-blue-500 rounded-xl shadow-[0_10px_30px_rgba(59,130,246,0.18)]">
-                                        <SelectItem value="efectivo">Efectivo</SelectItem>
-                                        <SelectItem value="tarjeta">Terminal Point</SelectItem>
-                                        <SelectItem value="transferencia">Transferencia</SelectItem>
-                                        <SelectItem value="mercadopago">Pagos en Línea</SelectItem>
-                                        <SelectItem value="combinado">Combinado</SelectItem>
-                                    </SelectContent>
-                                </Select>
-                            </div>
-                            <div className="space-y-1.5">
-                                <Label htmlFor="edit-total" className="text-xs font-semibold">Total ($)</Label>
-                                <Input
-                                    id="edit-total"
-                                    type="number"
-                                    step="0.01"
-                                    value={editForm.total}
-                                    onChange={e => setEditForm(prev => ({ ...prev, total: parseFloat(e.target.value) || 0 }))}
-                                    className="rounded-xl h-10 border-border/60"
-                                />
-                            </div>
-                            <div className="grid grid-cols-2 gap-4">
-                                <div className="space-y-1.5">
+
+                            <div className="grid grid-cols-2 gap-3.5">
+                                <div className="space-y-1">
                                     <Label htmlFor="edit-discount-value" className="text-xs font-semibold">Descuento</Label>
                                     <Input
                                         id="edit-discount-value"
@@ -1799,31 +1968,39 @@ export default function InvoicedSalesPage() {
                                         step="0.01"
                                         value={editForm.descuento_valor}
                                         onChange={e => setEditForm(prev => ({ ...prev, descuento_valor: parseFloat(e.target.value) || 0 }))}
-                                        className="rounded-xl h-10 border-border/60"
+                                        className="rounded-xl h-9 text-xs border-border/60 font-sans"
                                     />
                                 </div>
-                                <div className="space-y-1.5">
+                                <div className="space-y-1">
                                     <Label htmlFor="edit-discount-type" className="text-xs font-semibold">Tipo descuento</Label>
                                     <Select value={editForm.descuento_tipo} onValueChange={(v: 'fixed' | 'percentage') => setEditForm(prev => ({ ...prev, descuento_tipo: v }))}>
-                                        <SelectTrigger className="rounded-xl h-10 border-border/60">
+                                        <SelectTrigger className="rounded-xl h-9 text-xs border-border/60">
                                             <SelectValue />
                                         </SelectTrigger>
                                         <SelectContent className="border-2 border-blue-500 rounded-xl shadow-[0_10px_30px_rgba(59,130,246,0.18)]">
-                                            <SelectItem value="percentage">Porcentaje (%)</SelectItem>
-                                            <SelectItem value="fixed">Fijo ($)</SelectItem>
+                                            <SelectItem value="percentage" className="text-xs">Porcentaje (%)</SelectItem>
+                                            <SelectItem value="fixed" className="text-xs">Fijo ($)</SelectItem>
                                         </SelectContent>
                                     </Select>
                                 </div>
                             </div>
                         </div>
-                        <DialogFooter className="p-4 bg-muted/20 border-t border-border/40 flex justify-end gap-2">
-                            <Button variant="outline" className="rounded-xl" onClick={() => { setIsEditModalOpen(false); setSaleToEdit(null); }}>
-                                Cancelar
-                            </Button>
-                            <Button variant="alfa" className="rounded-xl px-5 text-white" onClick={handleEditSubmit} disabled={isEditSubmitting}>
-                                {isEditSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                                Guardar cambios
-                            </Button>
+                        <DialogFooter className="px-5 py-3 bg-muted/20 border-t border-border/40 flex items-center justify-between gap-2">
+                            <div className="text-xs text-muted-foreground font-sans">
+                                Total c/ propina:{' '}
+                                <span className="font-bold text-foreground">
+                                    ${((editForm.total || 0) + (editForm.propina || 0)).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <Button variant="outline" size="sm" className="rounded-xl h-9 text-xs" onClick={() => { setIsEditModalOpen(false); setSaleToEdit(null); }}>
+                                    Cancelar
+                                </Button>
+                                <Button variant="alfa" size="sm" className="rounded-xl px-5 h-9 text-xs text-white" onClick={handleEditSubmit} disabled={isEditSubmitting}>
+                                    {isEditSubmitting && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
+                                    Guardar cambios
+                                </Button>
+                            </div>
                         </DialogFooter>
                     </DialogContent>
                 </Dialog>

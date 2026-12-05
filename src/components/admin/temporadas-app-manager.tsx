@@ -22,6 +22,19 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { logAuditAction } from '@/lib/audit-logger';
 import { cn } from '@/lib/utils';
+import {
+    BarberPoleSvg,
+    CupidHeartSvg,
+    DiaMadresButterflySvg,
+    DiaMadresFloralHeartSvg,
+    DiaPadreGentlemanSvg,
+    HalloweenSpiderDropSvg,
+    HalloweenZombieSvg,
+    PrimaveraCenterFlowerSvg,
+    PrimaveraGrassStripSvg,
+} from '@/components/shared/header-seasonal-theme';
+import { PatriasFlagSvg } from '@/components/shared/patrias-header-fireworks';
+import { NavidadFrostCornerSvg } from '@/components/shared/navidad-header-snow';
 
 export type TemaTemporadaId =
     | 'ninguno'
@@ -66,11 +79,11 @@ export const TEMAS_CATALOGO: {
 }[] = [
     {
         id: 'halloween',
-        nombre: 'Halloween Nocturno (3D)',
-        emoji: '🕷️',
+        nombre: 'Halloween Nocturno (Zombie & Araña)',
+        emoji: '🧟',
         fechasAuto: '12 al 29 de Octubre',
         descripcion:
-            'Telaraña fija en la esquina superior izquierda y araña Viuda Negra 3D descolgándose desde arriba con hilo de seda continuo.',
+            'Zombie en el espacio libre de la cabecera + telarañas, bandada de murciélagos volando de izquierda a derecha en la franja azul y araña Viuda Negra descolgándose hacia abajo repetidamente.',
     },
     {
         id: 'dia_muertos',
@@ -78,63 +91,63 @@ export const TEMAS_CATALOGO: {
         emoji: '🌼',
         fechasAuto: '30 de Octubre al 4 de Noviembre',
         descripcion:
-            'Altar con Calaverita de Azúcar y flores en la esquina superior + lluvia de flores completas de Cempasúchil 3D.',
+            'Calaverita de azúcar y papel picado en el espacio libre de la cabecera + lluvia continua de flores de Cempasúchil 3D en la franja azul.',
     },
     {
         id: 'navidad',
-        nombre: 'Navidad & Invierno (Gorro + Nevada 3D)',
-        emoji: '🎅',
+        nombre: 'Navidad & Invierno (Muñeco de Nieve + Escarcha & Nevada)',
+        emoji: '⛄',
         fechasAuto: '25 de Noviembre al 30 de Diciembre',
         descripcion:
-            'Gorrito de Santa en terciopelo rojo fijo en la esquina superior izquierda + nevada realista con cristales de hielo y efecto Bokeh.',
+            'Muñeco de nieve animado en el espacio libre de la franja azul con nevada que se acumula en ciclo + esquinas congeladas realistas con escarcha de hielo.',
     },
     {
         id: 'ano_nuevo',
-        nombre: 'Año Nuevo & Día de Reyes (Carritos de Juguete)',
-        emoji: '🏎️',
+        nombre: 'Año Nuevo & Día de Reyes (Corona + Desfile de Carritos y Soldaditos)',
+        emoji: '👑',
         fechasAuto: '31 de Diciembre al 7 de Enero',
         descripcion:
-            'Corona de Reyes Magos en la esquina superior y carritos clásicos de juguete con llave de cuerda pasando por la pantalla.',
+            'Corona de Reyes Magos en el espacio libre de la cabecera + desfile animado de carritos de juguete y soldaditos marchando sobre la franja azul.',
     },
     {
         id: 'san_valentin',
-        nombre: 'San Valentín (Corazón 3D & Pétalos)',
+        nombre: 'San Valentín (Corazón Flechado & Pétalos)',
         emoji: '💘',
         fechasAuto: '1 al 16 de Febrero',
         descripcion:
-            'Corazón 3D flechado fijo en la esquina superior izquierda acompañado de corazones rubí y pétalos de rosa cayendo.',
+            'Corazón rubí 3D atravesado por una flecha de Cupido detallada en el espacio libre de la cabecera + lluvia de corazones y pétalos en la franja azul.',
     },
     {
         id: 'primavera',
-        nombre: 'Inicio de Primavera (Jardín Creciendo)',
-        emoji: '🌱',
+        nombre: 'Inicio de Primavera (Pasto & Flores)',
+        emoji: '🌸',
         fechasAuto: '18 al 26 de Marzo',
         descripcion:
-            'Enredaderas botánicas, tallos verdes y flores de primavera creciendo orgánicamente desde la parte inferior de la pantalla.',
+            'Pasto verde fresco en la base de la franja azul superior acompañado de flores coloridas y ramo primaveral mecido por la brisa.',
     },
     {
         id: 'dia_madres',
-        nombre: 'Día de las Madres (Rosas Rojas 3D)',
-        emoji: '🌹',
+        nombre: 'Día de las Madres (Corazón Floral & Mariposas)',
+        emoji: '💐',
         fechasAuto: '1 al 12 de Mayo',
         descripcion:
-            'Rosa roja con tallo y hojas fija en la esquina superior izquierda + lluvia de botones de rosas rojas completas en 3D.',
+            'Corazón floral realista con rosas 3D y listón dorado satinado en el espacio libre de la cabecera + mariposas y pétalos suaves en la franja azul.',
     },
     {
         id: 'dia_padre',
-        nombre: 'Día del Padre (Mostacho Imperial & Corona)',
-        emoji: '🎩',
+        nombre: 'Día del Padre (Caballero Papá Alfa)',
+        emoji: '🕶️',
         fechasAuto: '10 al 22 de Junio',
         descripcion:
-            'Emblema de Corona Dorada, Mostacho Imperial y Moño de Gala en la esquina + lluvia de bigotes 3D, moños y navajas clásicas de barbería.',
+            'Caballero Papá Alfa con fedora, lentes oscuros, barba perfilada y moño dorado en el espacio libre + Barber Poles girando, navajas cromadas y destellos en la franja azul.',
     },
     {
         id: 'patrias',
-        nombre: 'Fiestas Patrias México (Bandera Ondeando)',
-        emoji: '🇲🇽',
+        nombre: 'Fiestas Patrias México (Bandera & Juegos Artificiales)',
+        emoji: '🎆',
         fechasAuto: '1 al 17 de Septiembre',
         descripcion:
-            'Bandera de México 3D ondeando en su asta dorada en la esquina superior + lluvia abundante de serpentinas metálicas y escarapelas tricolores.',
+            'Bandera de México 3D ondeando en el espacio libre de la cabecera + fuegos artificiales realistas en 60fps con cohetes ascendentes y estelas luminosas tricolores.',
     },
 ];
 
@@ -618,7 +631,7 @@ export function TemporadasAppManager() {
                             Vista Previa Realista 3D
                         </CardTitle>
                         <CardDescription className="text-xs">
-                            Emblema fijo en esquina + animaciones temáticas personalizadas.
+                            Emblema centrado en el espacio libre + animaciones dentro de la franja azul superior.
                         </CardDescription>
                     </CardHeader>
 
@@ -627,187 +640,174 @@ export function TemporadasAppManager() {
                         <div className="w-full max-w-[280px] min-h-[270px] rounded-[30px] border-4 border-slate-800 bg-[#F8F9FC] shadow-2xl overflow-hidden relative flex flex-col justify-between">
                             {/* Capa de Efectos Realistas sobre todo el teléfono */}
                             <div className="absolute inset-0 pointer-events-none z-20 overflow-hidden">
-                                {/* 1. HALLOWEEN 3D: Telaraña Fija + Araña con Hilo Continuo Desde Arriba */}
+                                {/* 1. HALLOWEEN: Zombie + Telarañas + Murciélagos volando L->R en Franja Azul + Araña larga descolgándose */}
                                 {activeEffectiveTheme === 'halloween' && (
                                     <>
-                                        <svg className="absolute top-0 left-0 w-20 h-20 opacity-90" viewBox="0 0 96 96">
-                                            <path
-                                                d="M0 0 L92 12 M0 0 L80 38 M0 0 L62 62 M0 0 L38 80 M0 0 L12 92"
-                                                stroke="rgba(255,255,255,0.4)"
-                                                strokeWidth="0.9"
-                                                fill="none"
-                                            />
-                                            <path
-                                                d="M22 3 Q19 11 16 16 Q11 19 3 22 M40 5 Q35 18 28 28 Q18 35 5 40 M58 8 Q50 26 40 40 Q26 50 8 58"
-                                                stroke="rgba(226,232,240,0.35)"
-                                                strokeWidth="0.8"
-                                                fill="none"
-                                            />
-                                            <circle cx="28" cy="28" r="1.3" fill="rgba(255,255,255,0.75)" />
-                                            <circle cx="40" cy="40" r="1.5" fill="rgba(255,255,255,0.65)" />
-                                        </svg>
+                                        <div className="absolute top-0 left-0 right-0 h-16 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] border-b border-blue-500/40 overflow-hidden flex items-end justify-between px-3 z-30">
+                                            {/* Telaraña izquierda + murciélago volando */}
+                                            <div className="relative h-full flex items-center gap-1.5">
+                                                <svg className="w-12 h-12 self-start opacity-70 -ml-3" viewBox="0 0 72 72" fill="none">
+                                                    <path d="M0 0 L68 10 M0 0 L54 34 M0 0 L34 54 M0 0 L10 68" stroke="rgba(226,232,240,0.45)" strokeWidth="1" />
+                                                    <path d="M18 3 Q14 11 10 14 Q6 17 3 18 M34 5 Q28 19 21 26 Q14 33 5 36" stroke="rgba(226,232,240,0.35)" strokeWidth="0.9" />
+                                                </svg>
+                                                <svg width="20" height="15" viewBox="0 0 32 24" className="animate-pulse">
+                                                    <path
+                                                        d="M16 14 C13 7, 5 4, 1 9 C5 10, 6 13, 8 15 C11 13, 14 14, 16 18 C18 14, 21 13, 24 15 C26 13, 27 10, 31 9 C27 4, 19 7, 16 14 Z"
+                                                        fill="#0F172A"
+                                                        stroke="#F97316"
+                                                        strokeWidth="0.9"
+                                                    />
+                                                </svg>
+                                            </div>
 
-                                        {/* Araña Viuda Negra con Hilo Largo Anclado Arriba (-36px) para nunca cortarse */}
+                                            {/* Personaje Zombie en el espacio libre */}
+                                            <div className="relative z-10 mb-[1px]">
+                                                <HalloweenZombieSvg width={44} height={48} />
+                                            </div>
+
+                                            {/* Murciélago + Telaraña derecha */}
+                                            <div className="relative h-full flex items-center gap-1.5">
+                                                <svg width="18" height="14" viewBox="0 0 32 24" className="animate-pulse">
+                                                    <path
+                                                        d="M16 14 C13 7, 5 4, 1 9 C5 10, 6 13, 8 15 C11 13, 14 14, 16 18 C18 14, 21 13, 24 15 C26 13, 27 10, 31 9 C27 4, 19 7, 16 14 Z"
+                                                        fill="#0F172A"
+                                                        stroke="#F97316"
+                                                        strokeWidth="0.9"
+                                                    />
+                                                </svg>
+                                                <svg className="w-12 h-12 self-start opacity-70 -mr-3" viewBox="0 0 72 72" fill="none">
+                                                    <path d="M72 0 L4 10 M72 0 L18 34 M72 0 L38 54 M72 0 L62 68" stroke="rgba(226,232,240,0.45)" strokeWidth="1" />
+                                                    <path d="M54 3 Q58 11 62 14 Q66 17 69 18 M38 5 Q44 19 51 26 Q58 33 67 36" stroke="rgba(226,232,240,0.35)" strokeWidth="0.9" />
+                                                </svg>
+                                            </div>
+                                        </div>
+
+                                        {/* Araña Viuda Negra descolgándose por debajo de la franja azul */}
                                         <div
-                                            className="absolute -top-9 right-10 animate-bounce"
-                                            style={{ animationDuration: '3.2s' }}
+                                            className="absolute -top-6 right-5 z-40 animate-bounce"
+                                            style={{ animationDuration: '3.4s' }}
                                         >
-                                            <svg width="46" height="155" viewBox="0 0 58 185">
-                                                <defs>
-                                                    <radialGradient id="prevAbdomen" cx="38%" cy="32%" r="65%">
-                                                        <stop offset="0%" stopColor="#475569" />
-                                                        <stop offset="40%" stopColor="#1E293B" />
-                                                        <stop offset="100%" stopColor="#020408" />
-                                                    </radialGradient>
-                                                </defs>
-                                                <line x1="29" y1="0" x2="29" y2="138" stroke="rgba(226,232,240,0.85)" strokeWidth="1.2" />
-                                                <g stroke="#1E293B" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" fill="none">
-                                                    <path d="M25 153 L14 142 L7 147 L3 154" />
-                                                    <path d="M24 155 L11 150 L5 157 L2 164" />
-                                                    <path d="M24 157 L12 159 L6 167 L4 174" />
-                                                    <path d="M26 159 L16 166 L11 175 L9 181" />
-                                                    <path d="M33 153 L44 142 L51 147 L55 154" />
-                                                    <path d="M34 155 L47 150 L53 157 L56 164" />
-                                                    <path d="M34 157 L46 159 L52 167 L54 174" />
-                                                    <path d="M32 159 L42 166 L47 175 L49 181" />
-                                                </g>
-                                                <ellipse cx="29" cy="143" rx="7.2" ry="9" fill="url(#prevAbdomen)" stroke="#334155" strokeWidth="0.5" />
-                                                <path d="M27 139 L31 139 L29.4 143 L31 147 L27 147 L28.6 143 Z" fill="#DC2626" />
-                                                <ellipse cx="29" cy="155.5" rx="4.8" ry="4.5" fill="url(#prevAbdomen)" />
-                                                <circle cx="27.5" cy="158.5" r="0.9" fill="#F59E0B" />
-                                                <circle cx="30.5" cy="158.5" r="0.9" fill="#F59E0B" />
-                                            </svg>
+                                            <HalloweenSpiderDropSvg width={36} height={134} threadLength={96} />
                                         </div>
                                     </>
                                 )}
 
-                                {/* 2. DÍA DE MUERTOS: Calaverita + Flores Fijas en Esquina + Flores Completas de Cempasúchil */}
+                                {/* 2. DÍA DE MUERTOS: Calaverita en Espacio Libre + Flores Cempasúchil en Franja Azul */}
                                 {activeEffectiveTheme === 'dia_muertos' && (
-                                    <>
-                                        {/* Esquina Superior Izquierda: Calaverita de Azúcar y Cempasúchil */}
-                                        <svg className="absolute top-1 left-1 w-20 h-16" viewBox="0 0 90 70">
-                                            <path
-                                                d="M0 0 L44 0 L44 24 L36 19 L28 24 L20 19 L12 24 L0 19 Z"
-                                                fill="#9333EA"
-                                                opacity="0.8"
-                                            />
-                                            <g transform="translate(4, 8)">
+                                    <div className="absolute top-0 left-0 right-0 h-16 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] border-b border-blue-500/40 overflow-hidden flex items-center justify-between px-3 z-30">
+                                        <svg width="20" height="20" viewBox="0 0 40 40" className="animate-pulse">
+                                            {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
                                                 <path
-                                                    d="M8 18 C8 8, 30 8, 30 18 C30 22, 27 25, 25 27 L25 32 C25 34, 13 34, 13 32 L13 27 C11 25, 8 22, 8 18 Z"
-                                                    fill="#FFFBEB"
-                                                    stroke="#F59E0B"
-                                                    strokeWidth="1"
+                                                    key={deg}
+                                                    d="M20 20 C16.5 11, 15.5 4.5, 18.2 3.5 C19.3 3, 20.7 3, 21.8 3.5 C24.5 4.5, 23.5 11, 20 20 Z"
+                                                    fill="#F97316"
+                                                    transform={`rotate(${deg} 20 20)`}
                                                 />
-                                                <circle cx="15" cy="19" r="3.5" fill="#1E1B4B" stroke="#F97316" strokeWidth="1" />
-                                                <circle cx="23" cy="19" r="3.5" fill="#1E1B4B" stroke="#F97316" strokeWidth="1" />
-                                                <circle cx="15" cy="19" r="1.2" fill="#FACC15" />
-                                                <circle cx="23" cy="19" r="1.2" fill="#FACC15" />
-                                                <path d="M19 22 L17.2 25 L20.8 25 Z" fill="#1E1B4B" />
-                                                <line x1="14" y1="29" x2="24" y2="29" stroke="#1E1B4B" strokeWidth="1" />
-                                            </g>
+                                            ))}
+                                            <circle cx="20" cy="20" r="4" fill="#FACC15" />
                                         </svg>
 
-                                        {/* Flores Completas Pom-Pom de Cempasúchil Cayendo */}
-                                        <div className="absolute inset-0 flex justify-around items-start pt-4">
-                                            {[0, 1, 2, 3].map((i) => (
-                                                <svg
-                                                    key={i}
-                                                    width="26"
-                                                    height="26"
-                                                    viewBox="0 0 40 40"
-                                                    className="animate-bounce"
-                                                    style={{
-                                                        marginTop: (i % 3) * 26,
-                                                        animationDuration: `${2.5 + i * 0.35}s`,
-                                                    }}
-                                                >
-                                                    {[0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map((deg) => (
-                                                        <path
-                                                            key={deg}
-                                                            d="M20 20 C16.5 11, 15.5 4.5, 18.2 3.5 C19.3 3, 20.7 3, 21.8 3.5 C24.5 4.5, 23.5 11, 20 20 Z"
-                                                            fill="#F97316"
-                                                            stroke="#EA580C"
-                                                            strokeWidth="0.4"
-                                                            transform={`rotate(${deg} 20 20)`}
-                                                        />
-                                                    ))}
-                                                    {[15, 60, 105, 150, 195, 240, 285, 330].map((deg) => (
-                                                        <path
-                                                            key={deg}
-                                                            d="M20 20 C17.2 13, 16.5 8, 18.6 7 C19.5 6.5, 20.5 6.5, 21.4 7 C23.5 8, 22.8 13, 20 20 Z"
-                                                            fill="#FACC15"
-                                                            transform={`rotate(${deg} 20 20)`}
-                                                        />
-                                                    ))}
-                                                    <circle cx="20" cy="20" r="3.5" fill="#EA580C" />
-                                                </svg>
-                                            ))}
-                                        </div>
-                                    </>
-                                )}
-
-                                {/* 3. NAVIDAD: Gorrito de Santa Fijo en Esquina + Nevada */}
-                                {activeEffectiveTheme === 'navidad' && (
-                                    <>
-                                        {/* Gorrito de Santa 3D en Esquina Superior Izquierda */}
-                                        <svg className="absolute top-1 left-1 w-16 h-14 z-30" viewBox="0 0 92 82">
+                                        <svg className="relative z-10 w-11 h-11" viewBox="0 0 60 60">
+                                            <path d="M10 0 L50 0 L50 11 L43 7 L36 11 L30 7 L24 11 L17 7 L10 11 Z" fill="#9333EA" opacity="0.85" />
                                             <path
-                                                d="M12 42 C16 14, 46 6, 68 26 C74 32, 77 42, 73 50 C66 42, 56 32, 46 36 L12 42 Z"
-                                                fill="#DC2626"
-                                            />
-                                            <path
-                                                d="M6 42 C6 36, 16 34, 30 35 C44 36, 56 40, 56 46 C56 52, 44 54, 28 52 C14 50, 6 48, 6 42 Z"
-                                                fill="#FFFFFF"
-                                                stroke="#CBD5E1"
-                                                strokeWidth="1"
-                                            />
-                                            <circle cx="73" cy="52" r="9" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1" />
-                                        </svg>
-
-                                        <div className="absolute inset-0 flex justify-around items-start pt-2">
-                                            {[0, 1, 2, 3, 4].map((i) => (
-                                                <svg
-                                                    key={i}
-                                                    width="20"
-                                                    height="20"
-                                                    viewBox="0 0 32 32"
-                                                    className="animate-pulse"
-                                                    style={{ marginTop: (i % 3) * 22 }}
-                                                >
-                                                    <circle cx="16" cy="16" r="10" fill="rgba(224,242,254,0.22)" />
-                                                    <g stroke="#FFFFFF" strokeLinecap="round" strokeWidth="1.4">
-                                                        <line x1="16" y1="4" x2="16" y2="28" />
-                                                        <line x1="5.5" y1="10" x2="26.5" y2="22" />
-                                                        <line x1="26.5" y1="10" x2="5.5" y2="22" />
-                                                    </g>
-                                                </svg>
-                                            ))}
-                                        </div>
-                                    </>
-                                )}
-
-                                {/* 4. AÑO NUEVO & DÍA DE REYES: Corona de Reyes + Carritos de Juguete Pasando */}
-                                {activeEffectiveTheme === 'ano_nuevo' && (
-                                    <>
-                                        {/* Corona de Reyes Magos en Esquina Superior Izquierda */}
-                                        <svg className="absolute top-1 left-2 w-14 h-12" viewBox="0 0 86 68">
-                                            <path
-                                                d="M14 42 L10 16 L26 28 L40 10 L54 28 L70 16 L66 42 Z"
-                                                fill="#F59E0B"
-                                                stroke="#78350F"
+                                                d="M17 30 C17 16, 43 16, 43 30 C43 35.5, 39 39.5, 36.5 42 L36.5 48.5 C36.5 51, 23.5 51, 23.5 48.5 L23.5 42 C21 39.5, 17 35.5, 17 30 Z"
+                                                fill="#FFFBEB"
+                                                stroke="#F59E0B"
                                                 strokeWidth="1.2"
                                             />
-                                            <circle cx="26" cy="34" r="3" fill="#10B981" />
-                                            <circle cx="40" cy="33" r="3.5" fill="#EF4444" />
-                                            <circle cx="54" cy="34" r="3" fill="#3B82F6" />
+                                            <circle cx="25" cy="31" r="4" fill="#1E1B4B" stroke="#F97316" strokeWidth="1" />
+                                            <circle cx="35" cy="31" r="4" fill="#1E1B4B" stroke="#F97316" strokeWidth="1" />
+                                            <circle cx="25" cy="31" r="1.4" fill="#FACC15" />
+                                            <circle cx="35" cy="31" r="1.4" fill="#FACC15" />
+                                            <path d="M30 35 L27.8 39 L32.2 39 Z" fill="#1E1B4B" />
+                                            <line x1="24.5" y1="45" x2="35.5" y2="45" stroke="#1E1B4B" strokeWidth="1.1" />
                                         </svg>
 
-                                        {/* Carritos de Juguete con Llave de Cuerda Pasando */}
-                                        <div className="absolute top-14 left-6 animate-pulse">
-                                            <svg width="62" height="32" viewBox="0 0 76 40">
-                                                <line x1="6" y1="20" x2="13" y2="20" stroke="#FBBF24" strokeWidth="2" />
-                                                <circle cx="5" cy="16.5" r="3" stroke="#F59E0B" strokeWidth="1.6" fill="none" />
-                                                <circle cx="5" cy="23.5" r="3" stroke="#F59E0B" strokeWidth="1.6" fill="none" />
+                                        <svg width="20" height="20" viewBox="0 0 40 40" className="animate-pulse">
+                                            {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
+                                                <path
+                                                    key={deg}
+                                                    d="M20 20 C16.5 11, 15.5 4.5, 18.2 3.5 C19.3 3, 20.7 3, 21.8 3.5 C24.5 4.5, 23.5 11, 20 20 Z"
+                                                    fill="#F97316"
+                                                    transform={`rotate(${deg} 20 20)`}
+                                                />
+                                            ))}
+                                            <circle cx="20" cy="20" r="4" fill="#FACC15" />
+                                        </svg>
+                                    </div>
+                                )}
+
+                                {/* 3. NAVIDAD: Muñeco de nieve + escarcha en esquinas + nieve acumulándose en franja azul superior */}
+                                {activeEffectiveTheme === 'navidad' && (
+                                    <>
+                                        <div className="absolute top-0 left-0 right-0 h-16 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] border-b border-blue-500/40 overflow-hidden flex items-end justify-center z-30">
+                                            {/* Escarcha superior izquierda y derecha */}
+                                            <div className="absolute top-0 left-0">
+                                                <NavidadFrostCornerSvg corner="tl" width={78} height={38} />
+                                            </div>
+                                            <div className="absolute top-0 right-0">
+                                                <NavidadFrostCornerSvg corner="tr" width={78} height={38} />
+                                            </div>
+
+                                            {/* Banco de nieve simulado en vista previa */}
+                                            <svg className="absolute bottom-0 left-0 w-full h-3.5" viewBox="0 0 300 14" preserveAspectRatio="none">
+                                                <path
+                                                    d="M0 14 L0 8 Q35 2 75 7 Q120 12 165 5 Q215 1 255 7 Q280 10 300 6 L300 14 Z"
+                                                    fill="#FFFFFF"
+                                                />
+                                            </svg>
+
+                                            {/* Copos cayendo en franja */}
+                                            <div className="absolute inset-0 flex justify-around items-start pt-1.5">
+                                                {[0, 1, 2, 3, 4, 5].map((i) => (
+                                                    <span
+                                                        key={i}
+                                                        className="w-1.5 h-1.5 rounded-full bg-white/85 animate-pulse"
+                                                        style={{ marginTop: (i % 3) * 10 }}
+                                                    />
+                                                ))}
+                                            </div>
+
+                                            {/* Muñeco de nieve en espacio libre */}
+                                            <svg className="relative z-10 w-10 h-11 mb-[1px]" viewBox="0 0 64 68" fill="none">
+                                                <circle cx="32" cy="49" r="14" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1" />
+                                                <circle cx="32" cy="28" r="10.5" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1" />
+                                                <circle cx="28.5" cy="26.5" r="1.4" fill="#0F172A" />
+                                                <circle cx="35.5" cy="26.5" r="1.4" fill="#0F172A" />
+                                                <path d="M32 28.5 L40 30 L32 31 Z" fill="#F97316" />
+                                                <rect x="23" y="36" width="18" height="4" rx="2" fill="#DC2626" />
+                                                <rect x="21" y="16.5" width="22" height="3" rx="1.5" fill="#0F172A" />
+                                                <rect x="25" y="5" width="14" height="12" rx="1.5" fill="#1E293B" />
+                                                <rect x="25" y="13.5" width="14" height="2.8" fill="#DC2626" />
+                                            </svg>
+                                        </div>
+
+                                        {/* Escarcha inferior en vista previa */}
+                                        <div className="absolute bottom-0 left-0 z-30">
+                                            <NavidadFrostCornerSvg corner="bl" width={48} height={32} />
+                                        </div>
+                                        <div className="absolute bottom-0 right-0 z-30">
+                                            <NavidadFrostCornerSvg corner="br" width={48} height={32} />
+                                        </div>
+                                    </>
+                                )}
+
+                                {/* 4. AÑO NUEVO & DÍA DE REYES: Corona en espacio libre + carritos y soldaditos en franja azul */}
+                                {activeEffectiveTheme === 'ano_nuevo' && (
+                                    <div className="absolute top-0 left-0 right-0 h-16 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] border-b border-blue-500/40 overflow-hidden flex items-end justify-between px-3 z-30">
+                                        {/* Soldadito + Carrito Rojo */}
+                                        <div className="flex items-end gap-1.5 mb-[1px]">
+                                            <svg width="16" height="24" viewBox="0 0 32 46" fill="none">
+                                                <path d="M10.5 7 C10.5 5.5, 21.5 5.5, 21.5 7 L20.5 14.5 L11.5 14.5 Z" fill="#0F172A" />
+                                                <circle cx="16" cy="19.5" r="4.2" fill="#FDE68A" />
+                                                <rect x="10.5" y="23.8" width="11" height="10.5" rx="2" fill="#DC2626" />
+                                                <rect x="11.5" y="34.2" width="3.8" height="8" fill="#E2E8F0" />
+                                                <rect x="16.7" y="34.2" width="3.8" height="8" fill="#E2E8F0" />
+                                            </svg>
+                                            <svg width="42" height="22" viewBox="0 0 76 40">
+                                                <line x1="4" y1="10" x2="11" y2="10" stroke="#FBBF24" strokeWidth="2" />
+                                                <circle cx="3.5" cy="6.5" r="3" stroke="#F59E0B" strokeWidth="1.6" fill="none" />
+                                                <circle cx="3.5" cy="13.5" r="3" stroke="#F59E0B" strokeWidth="1.6" fill="none" />
                                                 <path
                                                     d="M12 26 C12 20, 16 18, 22 18 L29 10 C33 7, 45 7, 50 11 L57 18 L66 19 C71 20, 73 23, 73 27 L72 30 C72 31.5, 70 32, 67 32 L16 32 C13 32, 12 30, 12 26 Z"
                                                     fill="#EF4444"
@@ -820,8 +820,30 @@ export function TemporadasAppManager() {
                                             </svg>
                                         </div>
 
-                                        <div className="absolute bottom-4 right-5 animate-bounce" style={{ animationDuration: '2.2s' }}>
-                                            <svg width="58" height="30" viewBox="0 0 76 40">
+                                        {/* Corona de Reyes Magos en el centro libre */}
+                                        <svg className="w-11 h-9 mb-2 shrink-0" viewBox="0 0 86 68">
+                                            <path
+                                                d="M14 42 L10 16 L26 28 L40 10 L54 28 L70 16 L66 42 Z"
+                                                fill="#F59E0B"
+                                                stroke="#78350F"
+                                                strokeWidth="1.2"
+                                            />
+                                            <rect x="13" y="42" width="54" height="7" rx="3" fill="#F59E0B" stroke="#78350F" strokeWidth="0.8" />
+                                            <circle cx="26" cy="36" r="2.8" fill="#10B981" />
+                                            <circle cx="40" cy="35" r="3.4" fill="#EF4444" />
+                                            <circle cx="54" cy="36" r="2.8" fill="#3B82F6" />
+                                        </svg>
+
+                                        {/* Soldadito Azul + Carrito Azul */}
+                                        <div className="flex items-end gap-1.5 mb-[1px]">
+                                            <svg width="16" height="24" viewBox="0 0 32 46" fill="none">
+                                                <path d="M10.5 7 C10.5 5.5, 21.5 5.5, 21.5 7 L20.5 14.5 L11.5 14.5 Z" fill="#0F172A" />
+                                                <circle cx="16" cy="19.5" r="4.2" fill="#FDE68A" />
+                                                <rect x="10.5" y="23.8" width="11" height="10.5" rx="2" fill="#1D4ED8" />
+                                                <rect x="11.5" y="34.2" width="3.8" height="8" fill="#E2E8F0" />
+                                                <rect x="16.7" y="34.2" width="3.8" height="8" fill="#E2E8F0" />
+                                            </svg>
+                                            <svg width="40" height="21" viewBox="0 0 76 40">
                                                 <path
                                                     d="M12 26 C12 20, 16 18, 22 18 L29 10 C33 7, 45 7, 50 11 L57 18 L66 19 C71 20, 73 23, 73 27 L72 30 C72 31.5, 70 32, 67 32 L16 32 C13 32, 12 30, 12 26 Z"
                                                     fill="#2563EB"
@@ -833,282 +855,168 @@ export function TemporadasAppManager() {
                                                 <circle cx="58" cy="31" r="3" fill="#E2E8F0" />
                                             </svg>
                                         </div>
-                                    </>
+                                    </div>
                                 )}
 
-                                {/* 5. SAN VALENTÍN: Corazón 3D Flechado Fijo en Esquina + Corazones y Pétalos */}
+                                {/* 5. SAN VALENTÍN: Corazón con Flecha Detallada en Espacio Libre + Corazones y Pétalos en Franja Azul */}
                                 {activeEffectiveTheme === 'san_valentin' && (
-                                    <>
-                                        <svg className="absolute top-1 left-1 w-14 h-14 z-30" viewBox="0 0 86 76">
-                                            <line x1="8" y1="54" x2="68" y2="14" stroke="#FBBF24" strokeWidth="2.5" strokeLinecap="round" />
-                                            <path
-                                                d="M38 58 C38 58, 12 42, 12 24 C12 14, 20 8, 28 8 C33 8, 38 12, 38 16 C38 12, 43 8, 48 8 C56 8, 64 14, 64 24 C64 42, 38 58, 38 58 Z"
-                                                fill="#E11D48"
-                                                stroke="#FECDD3"
-                                                strokeWidth="1.2"
-                                            />
-                                            <ellipse cx="25" cy="19" rx="5" ry="2.8" fill="rgba(255,255,255,0.55)" transform="rotate(-28 25 19)" />
-                                        </svg>
-
-                                        <div className="absolute inset-0 flex justify-around items-start pt-4">
-                                            {[0, 1, 2, 3].map((i) => (
-                                                <svg
-                                                    key={i}
-                                                    width="20"
-                                                    height="20"
-                                                    viewBox="0 0 32 32"
-                                                    className="animate-bounce"
-                                                    style={{
-                                                        marginTop: (i % 3) * 24,
-                                                        animationDuration: `${2.4 + i * 0.3}s`,
-                                                    }}
-                                                >
-                                                    <path
-                                                        d="M16 27 C16 27, 4 19.5, 4 10.5 C4 6, 7.5 3, 11.5 3 C14 3, 16 5, 16 7 C16 5, 18 3, 20.5 3 C24.5 3, 28 6, 28 10.5 C28 19.5, 16 27, 16 27 Z"
-                                                        fill={i % 2 === 0 ? '#E11D48' : '#FB7185'}
-                                                    />
-                                                </svg>
-                                            ))}
+                                    <div className="absolute top-0 left-0 right-0 h-16 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] border-b border-blue-500/40 overflow-hidden flex items-center justify-between px-3 z-30">
+                                        <div className="flex items-center gap-2 opacity-90">
+                                            <svg width="16" height="16" viewBox="0 0 32 32" className="animate-pulse">
+                                                <path
+                                                    d="M16 27 C16 27, 4 19.5, 4 10.5 C4 6, 7.5 3, 11.5 3 C14 3, 16 5, 16 7 C16 5, 18 3, 20.5 3 C24.5 3, 28 6, 28 10.5 C28 19.5, 16 27, 16 27 Z"
+                                                    fill="#E11D48"
+                                                />
+                                            </svg>
                                         </div>
-                                    </>
+
+                                        <div className="relative z-10 flex items-center justify-center">
+                                            <CupidHeartSvg width={46} height={42} />
+                                        </div>
+
+                                        <div className="flex items-center gap-2 opacity-90">
+                                            <svg width="16" height="16" viewBox="0 0 32 32" className="animate-pulse">
+                                                <path
+                                                    d="M16 27 C16 27, 4 19.5, 4 10.5 C4 6, 7.5 3, 11.5 3 C14 3, 16 5, 16 7 C16 5, 18 3, 20.5 3 C24.5 3, 28 6, 28 10.5 C28 19.5, 16 27, 16 27 Z"
+                                                    fill="#FB7185"
+                                                />
+                                            </svg>
+                                        </div>
+                                    </div>
                                 )}
 
-                                {/* 6. DÍA DE LAS MADRES: Rosa Roja con Tallo en Esquina + Rosas Rojas Completas */}
+                                {/* 6. DÍA DE LAS MADRES: Corazón Floral Realista en Espacio Libre + Mariposas y Pétalos en Franja Azul */}
                                 {activeEffectiveTheme === 'dia_madres' && (
-                                    <>
-                                        {/* Rosa Roja Fija en Esquina Superior Izquierda */}
-                                        <svg className="absolute top-1 left-1 w-14 h-16 z-30" viewBox="0 0 48 56">
-                                            <path d="M24 28 Q26 40 20 52" stroke="#15803D" strokeWidth="3" strokeLinecap="round" fill="none" />
-                                            <path d="M24 36 C32 33, 39 37, 36 43 C31 44, 26 40, 24 36 Z" fill="#16A34A" />
-                                            {[0, 72, 144, 216, 288].map((deg) => (
+                                    <div className="absolute top-0 left-0 right-0 h-16 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] border-b border-blue-500/40 overflow-hidden flex items-center justify-between px-3 z-30">
+                                        <div className="flex items-center gap-1.5">
+                                            <div className="animate-pulse">
+                                                <DiaMadresButterflySvg width={22} height={18} variant={0} />
+                                            </div>
+                                            <svg width="14" height="14" viewBox="0 0 28 28">
+                                                <path
+                                                    d="M14 4 C20 5, 23 11, 20 18 C17.5 23, 12 24.5, 8 21.5 C5 18.5, 6 11.5, 10 7.5 C11.5 5.5, 12.8 4.2, 14 4 Z"
+                                                    fill="#E11D48"
+                                                />
+                                            </svg>
+                                        </div>
+
+                                        <div className="relative z-10 flex items-center justify-center">
+                                            <DiaMadresFloralHeartSvg width={48} height={45} />
+                                        </div>
+
+                                        <div className="flex items-center gap-1.5">
+                                            <svg width="14" height="14" viewBox="0 0 28 28">
+                                                <path
+                                                    d="M14 4 C20 5, 23 11, 20 18 C17.5 23, 12 24.5, 8 21.5 C5 18.5, 6 11.5, 10 7.5 C11.5 5.5, 12.8 4.2, 14 4 Z"
+                                                    fill="#FB7185"
+                                                />
+                                            </svg>
+                                            <div className="animate-pulse">
+                                                <DiaMadresButterflySvg width={20} height={16} variant={1} />
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* 7. PRIMAVERA: Pasto en la base + Flores Coloridas en Franja Azul */}
+                                {activeEffectiveTheme === 'primavera' && (
+                                    <div className="absolute top-0 left-0 right-0 h-16 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] border-b border-blue-500/40 overflow-hidden flex items-end justify-between px-3 z-30">
+                                        <div className="absolute bottom-0 left-0 right-0">
+                                            <PrimaveraGrassStripSvg />
+                                        </div>
+
+                                        <svg width="24" height="28" viewBox="0 0 36 36" className="relative z-10 mb-[2px]">
+                                            <path d="M18 36 Q16 24 18 14" stroke="#22C55E" strokeWidth="2.4" fill="none" />
+                                            {[0, 60, 120, 180, 240, 300].map((deg) => (
                                                 <path
                                                     key={deg}
-                                                    d="M24 20 C15 17, 11 8, 19 6 C22 5, 26 5, 29 6 C37 8, 33 17, 24 20 Z"
-                                                    fill="#E11D48"
-                                                    stroke="#881337"
-                                                    strokeWidth="0.5"
-                                                    transform={`rotate(${deg} 24 20)`}
-                                                />
-                                            ))}
-                                            <circle cx="24" cy="20" r="5" fill="#9F1239" />
-                                            <path
-                                                d="M21 19.5 C21.5 16.5, 26.5 16.5, 27 19.5 C27 22, 22 22, 21.5 20"
-                                                stroke="#FECDD3"
-                                                strokeWidth="1.1"
-                                                fill="none"
-                                            />
-                                        </svg>
-
-                                        {/* Lluvia de Rosas Rojas Completas */}
-                                        <div className="absolute inset-0 flex justify-around items-start pt-4">
-                                            {[0, 1, 2, 3].map((i) => (
-                                                <svg
-                                                    key={i}
-                                                    width="24"
-                                                    height="24"
-                                                    viewBox="0 0 40 40"
-                                                    className="animate-bounce"
-                                                    style={{
-                                                        marginTop: (i % 3) * 24,
-                                                        animationDuration: `${2.5 + i * 0.3}s`,
-                                                    }}
-                                                >
-                                                    <path d="M8 14 Q4 8 11 10 Z M32 14 Q36 8 29 10 Z" fill="#16A34A" />
-                                                    {[0, 72, 144, 216, 288].map((deg) => (
-                                                        <path
-                                                            key={deg}
-                                                            d="M20 20 C11 17, 7 8, 15 6 C18 5, 22 5, 25 6 C33 8, 29 17, 20 20 Z"
-                                                            fill="#E11D48"
-                                                            transform={`rotate(${deg} 20 20)`}
-                                                        />
-                                                    ))}
-                                                    <circle cx="20" cy="20" r="5" fill="#881337" />
-                                                    <path
-                                                        d="M17 19.5 C17.5 16.5, 22.5 16.5, 23 19.5"
-                                                        stroke="#FECDD3"
-                                                        strokeWidth="1.2"
-                                                        fill="none"
-                                                    />
-                                                </svg>
-                                            ))}
-                                        </div>
-                                    </>
-                                )}
-
-                                {/* 7. PRIMAVERA: Plantas y Flores con Pétalos Creciendo Desde Abajo */}
-                                {activeEffectiveTheme === 'primavera' && (
-                                    <svg
-                                        className="absolute bottom-0 left-0 right-0 w-full h-24 z-30"
-                                        viewBox="0 0 280 95"
-                                    >
-                                        {/* 1. Flor Izquierda Fija con Pétalos */}
-                                        <path d="M24 95 Q34 62 22 30" stroke="#16A34A" strokeWidth="2.8" fill="none" strokeLinecap="round" />
-                                        <path d="M26 68 C13 62, 11 50, 22 52 Z" fill="#22C55E" />
-                                        <path d="M25 48 C38 42, 40 30, 28 32 Z" fill="#4ADE80" />
-                                        <g transform="translate(22, 26)">
-                                            {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
-                                                <path
-                                                    key={`pr1-${deg}`}
-                                                    d="M0 0 C-3.2 -4, -3.5 -10.5, 0 -12 C3.5 -10.5, 3.2 -4, 0 0 Z"
-                                                    fill="#EC4899"
-                                                    transform={`rotate(${deg})`}
-                                                />
-                                            ))}
-                                            <circle cx="0" cy="0" r="3.5" fill="#FACC15" />
-                                        </g>
-
-                                        {/* 2. Flor Centro-Izquierda con Pétalos */}
-                                        <path d="M98 95 Q88 68 104 44" stroke="#16A34A" strokeWidth="2.4" fill="none" strokeLinecap="round" />
-                                        <path d="M95 72 C83 66, 81 56, 91 58 Z" fill="#4ADE80" />
-                                        <g transform="translate(104, 42)">
-                                            {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
-                                                <path
-                                                    key={`pr2-${deg}`}
-                                                    d="M0 0 C-2.8 -3.5, -3.2 -9.5, 0 -10.8 C3.2 -9.5, 2.8 -3.5, 0 0 Z"
+                                                    d="M18 14 C15 10, 16 6, 18 5 C20 6, 21 10, 18 14 Z"
                                                     fill="#FBBF24"
-                                                    transform={`rotate(${deg})`}
+                                                    transform={`rotate(${deg} 18 14)`}
                                                 />
                                             ))}
-                                            <circle cx="0" cy="0" r="3.2" fill="#EA580C" />
-                                        </g>
+                                            <circle cx="18" cy="14" r="2.8" fill="#EA580C" />
+                                        </svg>
 
-                                        {/* 3. Flor Centro-Derecha con Pétalos */}
-                                        <path d="M186 95 Q196 68 180 44" stroke="#16A34A" strokeWidth="2.4" fill="none" strokeLinecap="round" />
-                                        <g transform="translate(180, 42)">
-                                            {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
-                                                <path
-                                                    key={`pr3-${deg}`}
-                                                    d="M0 0 C-2.8 -3.5, -3.2 -9.5, 0 -10.8 C3.2 -9.5, 2.8 -3.5, 0 0 Z"
-                                                    fill="#A855F7"
-                                                    transform={`rotate(${deg})`}
-                                                />
-                                            ))}
-                                            <circle cx="0" cy="0" r="3" fill="#FEF08A" />
-                                        </g>
+                                        <div className="relative z-10 mb-[1px]">
+                                            <PrimaveraCenterFlowerSvg width={48} height={46} />
+                                        </div>
 
-                                        {/* 4. Flor Derecha con Pétalos */}
-                                        <path d="M256 95 Q244 62 258 30" stroke="#16A34A" strokeWidth="2.8" fill="none" strokeLinecap="round" />
-                                        <path d="M252 68 C238 62, 236 50, 248 52 Z" fill="#4ADE80" />
-                                        <g transform="translate(258, 26)">
-                                            {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
+                                        <svg width="24" height="28" viewBox="0 0 36 36" className="relative z-10 mb-[2px]">
+                                            <path d="M18 36 Q20 24 18 14" stroke="#22C55E" strokeWidth="2.4" fill="none" />
+                                            {[0, 60, 120, 180, 240, 300].map((deg) => (
                                                 <path
-                                                    key={`pr4-${deg}`}
-                                                    d="M0 0 C-3.2 -4, -3.5 -10.5, 0 -12 C3.5 -10.5, 3.2 -4, 0 0 Z"
-                                                    fill="#FB7185"
-                                                    transform={`rotate(${deg})`}
+                                                    key={deg}
+                                                    d="M18 14 C15 10, 16 6, 18 5 C20 6, 21 10, 18 14 Z"
+                                                    fill="#38BDF8"
+                                                    transform={`rotate(${deg} 18 14)`}
                                                 />
                                             ))}
-                                            <circle cx="0" cy="0" r="3.5" fill="#FEF08A" />
-                                        </g>
-                                    </svg>
+                                            <circle cx="18" cy="14" r="2.8" fill="#FEF08A" />
+                                        </svg>
+                                    </div>
                                 )}
 
-                                {/* 8. DÍA DEL PADRE: Corona + Mostacho Imperial + Moño en Esquina y Cayendo */}
+                                {/* 8. DÍA DEL PADRE: Caballero Papá Alfa + Barber Poles y Herramientas en Franja Azul */}
                                 {activeEffectiveTheme === 'dia_padre' && (
-                                    <>
-                                        {/* Emblema Fijo en Esquina: Corona + Mostacho + Moño */}
-                                        <svg className="absolute top-1 left-1 w-16 h-14 z-30" viewBox="0 0 94 74">
-                                            <path
-                                                d="M22 26 L18 11 L31 19 L42 8 L53 19 L66 11 L62 26 Z"
-                                                fill="#F59E0B"
-                                                stroke="#FEF08A"
-                                                strokeWidth="1"
-                                            />
-                                            <path
-                                                d="M42 39 C36 32, 26 30, 18 37 C12 42, 8 39, 10 34 C12 30, 16 34, 18 32 C24 25, 36 25, 42 32 C48 25, 60 25, 66 32 C68 34, 72 30, 74 34 C76 39, 72 42, 66 37 C58 30, 48 32, 42 39 Z"
-                                                fill="#271202"
-                                                stroke="#F59E0B"
-                                                strokeWidth="1.2"
-                                            />
-                                        </svg>
-
-                                        {/* Lluvia de Mostachos Imperiales y Moños */}
-                                        <div className="absolute inset-0 flex justify-around items-start pt-4">
-                                            {[0, 1, 2, 3].map((i) => (
-                                                <svg
-                                                    key={i}
-                                                    width="26"
-                                                    height="26"
-                                                    viewBox="0 0 36 36"
-                                                    className="animate-bounce"
-                                                    style={{
-                                                        marginTop: (i % 3) * 24,
-                                                        animationDuration: `${2.5 + i * 0.3}s`,
-                                                    }}
-                                                >
-                                                    {i % 2 === 0 ? (
-                                                        <path
-                                                            d="M18 19 C15 15, 10 14, 6 18 C3 21, 1 19, 2 16 C3 14, 5 16, 6 15 C9 11, 15 11, 18 15 C21 11, 27 11, 30 15 C31 16, 33 14, 34 16 C35 19, 33 21, 30 18 C26 14, 21 15, 18 19 Z"
-                                                            fill="#451A03"
-                                                            stroke="#F59E0B"
-                                                            strokeWidth="0.8"
-                                                        />
-                                                    ) : (
-                                                        <g>
-                                                            <path
-                                                                d="M16 18 L5 11 C3 14, 3 22, 5 25 L16 18 Z M20 18 L31 11 C33 14, 33 22, 31 25 L20 18 Z"
-                                                                fill="#0F172A"
-                                                                stroke="#C5A880"
-                                                                strokeWidth="0.8"
-                                                            />
-                                                            <rect x="15" y="14.5" width="6" height="7" rx="2" fill="#C5A880" />
-                                                        </g>
-                                                    )}
-                                                </svg>
-                                            ))}
+                                    <div className="absolute top-0 left-0 right-0 h-16 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] border-b border-blue-500/40 overflow-hidden flex items-end justify-between px-3 z-30">
+                                        <div className="flex items-center gap-2 mb-[2px]">
+                                            <BarberPoleSvg width={15} height={36} idSuffix="prevLeft" />
+                                            <svg width="16" height="16" viewBox="0 0 36 36">
+                                                <line x1="12" y1="24" x2="26" y2="9" stroke="#E2E8F0" strokeWidth="2.1" strokeLinecap="round" />
+                                                <line x1="24" y1="24" x2="10" y2="9" stroke="#CBD5E1" strokeWidth="2.1" strokeLinecap="round" />
+                                                <circle cx="10.5" cy="25.5" r="3.5" stroke="#C5A880" strokeWidth="1.5" fill="none" />
+                                                <circle cx="25.5" cy="25.5" r="3.5" stroke="#C5A880" strokeWidth="1.5" fill="none" />
+                                            </svg>
                                         </div>
-                                    </>
+
+                                        <div className="relative z-10 mb-[1px]">
+                                            <DiaPadreGentlemanSvg width={46} height={48} />
+                                        </div>
+
+                                        <div className="flex items-center gap-2 mb-[2px]">
+                                            <svg width="12" height="12" viewBox="0 0 24 24">
+                                                <path d="M12 2 L14.4 9.6 L22 12 L14.4 14.4 L12 22 L9.6 14.4 L2 12 L9.6 9.6 Z" fill="#C5A880" />
+                                            </svg>
+                                            <BarberPoleSvg width={15} height={36} idSuffix="prevRight" />
+                                        </div>
+                                    </div>
                                 )}
 
-                                {/* 9. FIESTAS PATRIAS: Bandera de México Ondeando en Esquina + Serpentinas y Escarapelas */}
+                                {/* 9. FIESTAS PATRIAS: Bandera Ondeando en Espacio Libre + Juegos Artificiales Realistas en Franja Azul */}
                                 {activeEffectiveTheme === 'patrias' && (
-                                    <>
-                                        {/* Bandera de México Ondeando en Esquina Superior Izquierda */}
-                                        <svg className="absolute top-1 left-1 w-16 h-14 z-30" viewBox="0 0 98 82">
-                                            <path d="M14 14 Q26 9, 39 12 L35 48 Q22 45, 10 50 Z" fill="#006847" />
-                                            <path d="M39 12 Q51 15, 64 17 L60 53 Q47 51, 35 48 Z" fill="#FFFFFF" />
-                                            <path d="M64 17 Q77 19, 90 14 L86 50 Q73 55, 60 53 Z" fill="#CE1126" />
-                                            <circle cx="49.5" cy="31" r="4.5" fill="#B45309" />
-                                            <line x1="15" y1="8" x2="6" y2="74" stroke="#FBBF24" strokeWidth="3" strokeLinecap="round" />
+                                    <div className="absolute top-0 left-0 right-0 h-16 bg-gradient-to-r from-[#10172b] via-[#1c2847] to-[#12192d] border-b border-blue-500/40 overflow-hidden flex items-center justify-between px-2.5 z-30">
+                                        <svg width="42" height="42" viewBox="0 0 64 64" className="animate-pulse">
+                                            {[0, 36, 72, 108, 144, 180, 216, 252, 288, 324].map((deg) => (
+                                                <g key={deg} transform={`rotate(${deg} 32 32)`}>
+                                                    <path d="M32 30 Q35 19 32 9" stroke="#10B981" strokeWidth="1.7" strokeLinecap="round" fill="none" />
+                                                    <circle cx="32" cy="7.5" r="1.7" fill="#FBBF24" />
+                                                </g>
+                                            ))}
+                                            <circle cx="32" cy="32" r="4.5" fill="#FFFFFF" opacity="0.9" />
                                         </svg>
 
-                                        {/* Lluvia Pesada de Serpentinas y Escarapelas Tricolores */}
-                                        <div className="absolute inset-0 flex justify-around items-start pt-3">
-                                            {[0, 1, 2, 3, 4].map((i) => (
-                                                <svg
-                                                    key={i}
-                                                    width="22"
-                                                    height="22"
-                                                    viewBox="0 0 32 32"
-                                                    className="animate-bounce"
-                                                    style={{
-                                                        marginTop: (i % 3) * 22,
-                                                        animationDuration: `${2.1 + i * 0.3}s`,
-                                                    }}
-                                                >
-                                                    {i % 2 === 1 ? (
-                                                        <g>
-                                                            <circle cx="16" cy="16" r="10" fill="#006847" />
-                                                            <circle cx="16" cy="16" r="6.8" fill="#FFFFFF" />
-                                                            <circle cx="16" cy="16" r="3.8" fill="#CE1126" />
-                                                        </g>
-                                                    ) : (
-                                                        <path
-                                                            d="M5 4 Q16 2 22 9 Q28 16 18 22 Q10 27 20 30 L14 31 Q4 27 12 20 Q21 14 15 8 Q10 4 5 4 Z"
-                                                            fill={i === 0 ? '#10B981' : '#EF4444'}
-                                                        />
-                                                    )}
-                                                </svg>
-                                            ))}
+                                        <div className="relative z-10">
+                                            <PatriasFlagSvg width={50} height={45} />
                                         </div>
-                                    </>
+
+                                        <svg width="42" height="42" viewBox="0 0 64 64" className="animate-pulse">
+                                            {[0, 36, 72, 108, 144, 180, 216, 252, 288, 324].map((deg) => (
+                                                <g key={deg} transform={`rotate(${deg} 32 32)`}>
+                                                    <path d="M32 30 Q35 19 32 9" stroke="#EF4444" strokeWidth="1.7" strokeLinecap="round" fill="none" />
+                                                    <circle cx="32" cy="7.5" r="1.7" fill="#FFFFFF" />
+                                                </g>
+                                            ))}
+                                            <circle cx="32" cy="32" r="4.5" fill="#FBBF24" opacity="0.9" />
+                                        </svg>
+                                    </div>
                                 )}
                             </div>
 
                             {/* Header Simulado Vatos Alfa */}
                             <div className="bg-[#202A49] px-4 pt-5 pb-3.5 text-white relative">
                                 <div className="flex items-center justify-between relative z-10">
-                                    <div className="pl-10">
+                                    <div>
                                         <p className="text-[10px] font-black tracking-wider text-[#C5A880]">
                                             VATOS ALFA
                                         </p>

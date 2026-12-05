@@ -482,7 +482,15 @@ export function SaleDetailModal({ isOpen, onOpenChange, sale }: SaleDetailModalP
                                     {Boolean(sale.propina && sale.propina > 0) ? (
                                         <TableRow className="hover:bg-transparent text-blue-400 bg-blue-500/5">
                                             <TableCell colSpan={2} className="text-right text-xs font-medium py-1 px-2.5">
-                                                Propina {sale.propina_detalles?.length === 1 && sellerMap.get(sale.propina_detalles[0].barbero_id) ? `(${sellerMap.get(sale.propina_detalles[0].barbero_id)})` : ''} {(sale as any).propina_metodo ? `• ${(sale as any).propina_metodo.charAt(0).toUpperCase() + (sale as any).propina_metodo.slice(1)}` : ''}
+                                                {(() => {
+                                                    const detailNames = Array.isArray(sale.propina_detalles) && sale.propina_detalles.length > 0
+                                                        ? Array.from(new Set(sale.propina_detalles.map(d => sellerMap.get(d.barbero_id)).filter(Boolean)))
+                                                        : Array.from(new Set((sale.items || []).map(i => sellerMap.get(i.barbero_id)).filter(Boolean)));
+                                                    const barberLabel = detailNames.length > 0 ? ` (${detailNames.join(', ')})` : '';
+                                                    const methodRaw = String((sale as any).propina_metodo || '');
+                                                    const methodLabel = methodRaw ? ` • ${methodRaw.charAt(0).toUpperCase() + methodRaw.slice(1)}` : '';
+                                                    return `Propina${barberLabel}${methodLabel}`;
+                                                })()}
                                             </TableCell>
                                             <TableCell className="text-right text-xs font-bold py-1 px-2.5 font-sans">+${(sale.propina || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</TableCell>
                                         </TableRow>

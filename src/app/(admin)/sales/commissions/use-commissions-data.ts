@@ -493,12 +493,25 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
                 String((sale as any).propina_metodo || sale.metodo_pago || '').toLowerCase() === 'efectivo';
 
             if (sale.propina && sale.propina > 0 && !isStationCashTipKeptInHand) {
-                const allSellersInSale = Array.from(new Set(sale.items?.map(i => i.barbero_id).filter(Boolean)));
-                const validProfessionalsIds = allSellersInSale.filter(id => id && professionalMap.has(id));
+                const explicitTipDetails = Array.isArray(sale.propina_detalles)
+                    ? sale.propina_detalles.filter(d => d?.barbero_id && professionalMap.has(d.barbero_id))
+                    : [];
 
-                if (validProfessionalsIds.length > 0) {
-                    const tipPerProfessional = sale.propina / validProfessionalsIds.length;
+                const tipAllocations: Array<{ profId: string; amount: number }> = (() => {
+                    if (explicitTipDetails.length > 0) {
+                        const totalExplicit = explicitTipDetails.reduce((acc, d) => acc + Number(d.monto || 0), 0);
+                        return explicitTipDetails.map(d => ({
+                            profId: d.barbero_id,
+                            amount: totalExplicit > 0 ? Number(d.monto || 0) : sale.propina! / explicitTipDetails.length,
+                        }));
+                    }
+                    const allSellersInSale = Array.from(new Set(sale.items?.map(i => i.barbero_id).filter(Boolean)));
+                    const validProfessionalsIds = allSellersInSale.filter(id => id && professionalMap.has(id));
+                    const perProf = validProfessionalsIds.length > 0 ? sale.propina! / validProfessionalsIds.length : 0;
+                    return validProfessionalsIds.map(profId => ({ profId, amount: perProf }));
+                })();
 
+                if (tipAllocations.length > 0) {
                     const methodMap: Record<string, string> = {
                         'mercadopago': 'Terminal (Mercado Pago)',
                         'tarjeta': 'Tarjeta',
@@ -507,20 +520,21 @@ export function useCommissionsData(activeFilters: CommissionsFilters, queryKey: 
                         'combinado': 'Combinado'
                     };
 
-                    const mappedMethod = sale.metodo_pago ? (methodMap[sale.metodo_pago.toLowerCase()] || sale.metodo_pago) : 'Desconocido';
+                    const tipMethodRaw = String((sale as any).propina_metodo || sale.metodo_pago || '').toLowerCase();
+                    const mappedMethod = tipMethodRaw ? (methodMap[tipMethodRaw] || tipMethodRaw) : 'Desconocido';
                     const tipItemName = `Propina (${mappedMethod})`;
 
-                    validProfessionalsIds.forEach(profId => {
+                    tipAllocations.forEach(({ profId, amount }) => {
                         const professional = professionalMap.get(profId);
-                        if (professional && (activeFilters.professional === 'todos' || activeFilters.professional === professional.id)) {
+                        if (professional && amount > 0 && (activeFilters.professional === 'todos' || activeFilters.professional === professional.id)) {
                             commissionRows.push({
                                 professionalId: professional.id,
                                 professionalName: professional.name,
                                 clientName: clientName,
                                 itemName: tipItemName,
                                 itemType: 'propina',
-                                saleAmount: tipPerProfessional,
-                                commissionAmount: tipPerProfessional,
+                                saleAmount: amount,
+                                commissionAmount: amount,
                                 commissionPercentage: 100
                             });
                         }

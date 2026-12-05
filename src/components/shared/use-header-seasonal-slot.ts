@@ -27,7 +27,7 @@ export function useHeaderSeasonalSlot(): HeaderSeasonalSlotRect | null {
       const slotEl = document.querySelector('[data-seasonal-slot="header"]') as HTMLElement | null;
       if (slotEl) {
         const rect = slotEl.getBoundingClientRect();
-        if (rect.width >= 52 && rect.height >= 40 && rect.top >= -4 && rect.top < 100) {
+        if (rect.width >= 44 && rect.height >= 40 && rect.top >= -4 && rect.top < 100) {
           setSlotRect({
             left: rect.left,
             width: rect.width,

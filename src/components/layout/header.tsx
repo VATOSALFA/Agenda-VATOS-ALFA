@@ -931,8 +931,8 @@ export default function Header() {
             </SheetContent>
           </Sheet>
 
-          <Link href="/agenda" className="mr-3 xl:mr-4 flex items-center shrink-0">
-            <div className="relative h-12 w-32 xl:w-40 2xl:w-48">
+          <Link href="/agenda" className="mr-1.5 sm:mr-3 xl:mr-4 flex items-center shrink-0">
+            <div className="relative h-12 w-28 sm:w-32 xl:w-40 2xl:w-48">
               <Image
                 src="/logo-header-blanco.webp"
                 alt="VATOS ALFA"
@@ -1157,7 +1157,7 @@ export default function Header() {
           {/* Espacio libre de la franja azul reservado para decoración de temporada (ej. muñeco de nieve) */}
           <div
             data-seasonal-slot="header"
-            className="hidden md:flex flex-1 min-w-[72px] h-16 items-end justify-center relative pointer-events-none"
+            className="flex flex-1 min-w-[44px] md:min-w-[72px] h-16 items-end justify-center relative pointer-events-none"
             aria-hidden="true"
           />
           <div className="ml-auto flex items-center space-x-1 sm:space-x-1.5 shrink-0 z-10">
